@@ -21,6 +21,7 @@ from .models import ConfigDelta, EffectiveConfig, TrialResult
 from .state import SessionStore, find_unfinished, new_session_id
 
 DEFAULT_REFERENCE_VENV = "~/moe-reliability-ascend/.venv"
+NOISE_ATTEMPTS = 2  # per noise job: one resubmission after infra trouble
 
 
 # ====================================================================== helpers
@@ -365,18 +366,28 @@ def cmd_noise(a) -> int:
         if i:
             print(f"waiting {a.gap_hours:g} h before job {i + 1}")
             time.sleep(a.gap_hours * 3600)
-        rel = f".fermat-outbox/{spec.trial_id}-a0.json"
-        (code / rel).parent.mkdir(exist_ok=True)
-        (code / rel).write_text(spec.model_dump_json(indent=1))
-        name = f"{sid}-{spec.trial_id}"
-        ex.submit(JobRequest(name=name, argv=[trial_python(cfg), "-m", "fermat_node.trial", rel],
-                             npus_any=spec.devices(), max_time_s=int(max(900, 2 * est))))
-        st = wait_job(ex, name, cfg.node.poll_seconds)
-        p = ex.fetch(JobHandle(name=name), spec.output_dir) / "result.json"
-        (code / rel).unlink(missing_ok=True)
-        if not p.exists():
-            sys.exit(f"fermat: noise job {name} produced no result (state {st.state})")
-        r = TrialResult.model_validate_json(p.read_text())
+        for attempt in range(NOISE_ATTEMPTS):
+            spec = spec.model_copy(update={"attempt": attempt})
+            rel = f".fermat-outbox/{spec.trial_id}-a{attempt}.json"
+            (code / rel).parent.mkdir(exist_ok=True)
+            (code / rel).write_text(spec.model_dump_json(indent=1))
+            name = f"{sid}-{spec.trial_id}" + (f"-r{attempt}" if attempt else "")
+            ex.submit(JobRequest(name=name, argv=[trial_python(cfg), "-m", "fermat_node.trial", rel],
+                                 npus_any=spec.devices(), max_time_s=int(max(900, 2 * est))))
+            st = wait_job(ex, name, cfg.node.poll_seconds)
+            p = ex.fetch(JobHandle(name=name), spec.output_dir) / "result.json"
+            (code / rel).unlink(missing_ok=True)
+            r = TrialResult.model_validate_json(p.read_text()) if p.exists() else None
+            if r is not None and r.attempt != attempt:
+                r = None  # an earlier attempt's file
+            if r is not None and r.status == "ok" and r.complete:
+                break
+            # Infra trouble (devices taken by a colleague, lost job) or a stock server that failed:
+            # partial data from a disturbed job would bias the CVs, so it is never used.
+            why = (r.infra_reason or f"status {r.status}") if r is not None else f"no result (state {st.state})"
+            print(f"noise job {name}: {why}" + ("; resubmitting" if attempt + 1 < NOISE_ATTEMPTS else ""))
+        else:
+            sys.exit(f"fermat: noise job {spec.trial_id} failed {NOISE_ATTEMPTS} times; no noise.json written")
         _print_result(r)
         results.append(r)
     metric = cfg.objective.primary
