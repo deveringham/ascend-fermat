@@ -1,0 +1,193 @@
+/home/dylan/moe-reliability-ascend/.venv/lib/python3.12/site-packages/torch_npu/utils/collect_env.py:58: UserWarning: Warning: The /usr/local/Ascend/cann-9.1.0 owner does not match the current owner.
+  warnings.warn(f"Warning: The {path} owner does not match the current owner.")
+/home/dylan/moe-reliability-ascend/.venv/lib/python3.12/site-packages/torch_npu/utils/collect_env.py:58: UserWarning: Warning: The /usr/local/Ascend/cann-9.1.0/aarch64-linux/ascend_ops_install.info owner does not match the current owner.
+  warnings.warn(f"Warning: The {path} owner does not match the current owner.")
+/home/dylan/moe-reliability-ascend/.venv/lib/python3.12/site-packages/torch_npu/utils/collect_env.py:58: UserWarning: Warning: The /usr/local/Ascend/cann-9.1.0 owner does not match the current owner.
+  warnings.warn(f"Warning: The {path} owner does not match the current owner.")
+/home/dylan/moe-reliability-ascend/.venv/lib/python3.12/site-packages/torch_npu/utils/collect_env.py:58: UserWarning: Warning: The /usr/local/Ascend/cann-9.1.0/aarch64-linux/ascend_ops_install.info owner does not match the current owner.
+  warnings.warn(f"Warning: The {path} owner does not match the current owner.")
+INFO 11-16 20:57:32 [__init__.py:44] Available plugins for group vllm.platform_plugins:
+INFO 11-16 20:57:32 [__init__.py:46] - ascend -> vllm_ascend:register
+INFO 11-16 20:57:32 [__init__.py:49] All plugins in this group will be loaded. Set `VLLM_PLUGINS` to control which plugins to load.
+INFO 11-16 20:57:32 [__init__.py:238] Platform plugin ascend is activated
+INFO 11-16 20:57:32 [platform.py:62] Breakable cudagraph is force disabled on Ascend because DeepSeek V4 PIECEWISE cudagraph is not supported yet.
+2026-11-16 20:57:40,878 - 2415035 - ServiceProfiler - INFO - VLLM_USE_V1 not set, auto-detected via vLLM 0.23.0: default 1
+ERROR 11-16 20:57:41 [config.py:29] Failed to import Triton kernels. Please make sure your triton version is compatible. Error: cannot import name 'constexpr_function' from 'triton.runtime.jit' (/home/dylan/moe-reliability-ascend/.venv/lib/python3.12/site-packages/triton/runtime/jit.py)
+INFO 11-16 20:57:41 [__init__.py:115] Registered model loader `<class 'vllm_ascend.model_loader.netloader.netloader.ModelNetLoaderElastic'>` with load format `netloader`
+INFO 11-16 20:57:41 [__init__.py:115] Registered model loader `<class 'vllm_ascend.model_loader.rfork.rfork_loader.RForkModelLoader'>` with load format `rfork`
+(APIServer pid=2415035) INFO 11-16 20:57:41 [api_utils.py:339] 
+(APIServer pid=2415035) INFO 11-16 20:57:41 [api_utils.py:339]        █     █     █▄   ▄█
+(APIServer pid=2415035) INFO 11-16 20:57:41 [api_utils.py:339]  ▄▄ ▄█ █     █     █ ▀▄▀ █  version 0.23.0
+(APIServer pid=2415035) INFO 11-16 20:57:41 [api_utils.py:339]   █▄█▀ █     █     █     █  model   /home/dylan/.cache/huggingface/hub/models--allenai--OLMoE-1B-7B-0924/snapshots/6d84c48581ece794365f2b8e9cfb043c68ade9c5
+(APIServer pid=2415035) INFO 11-16 20:57:41 [api_utils.py:339]    ▀▀  ▀▀▀▀▀ ▀▀▀▀▀ ▀     ▀
+(APIServer pid=2415035) INFO 11-16 20:57:41 [api_utils.py:339] 
+(APIServer pid=2415035) INFO 11-16 20:57:41 [api_utils.py:273] non-default args: {'model_tag': '/home/dylan/.cache/huggingface/hub/models--allenai--OLMoE-1B-7B-0924/snapshots/6d84c48581ece794365f2b8e9cfb043c68ade9c5', 'host': '127.0.0.1', 'port': 22025, 'model': '/home/dylan/.cache/huggingface/hub/models--allenai--OLMoE-1B-7B-0924/snapshots/6d84c48581ece794365f2b8e9cfb043c68ade9c5', 'trust_remote_code': True, 'max_model_len': 2048, 'served_model_name': ['model'], 'additional_config': {'ascend_compilation_config': {'enable_static_kernel': True}}}
+(APIServer pid=2415035) WARNING 11-16 20:57:41 [envs.py:2088] Unknown vLLM environment variable detected: VLLM_ASCEND_ENABLE_NZ
+(APIServer pid=2415035) INFO 11-16 20:57:41 [model.py:611] Resolved architecture: OlmoeForCausalLM
+(APIServer pid=2415035) INFO 11-16 20:57:41 [model.py:1745] Using max model len 2048
+(APIServer pid=2415035) INFO 11-16 20:57:41 [vllm.py:999] Asynchronous scheduling is enabled.
+(APIServer pid=2415035) INFO 11-16 20:57:41 [kernel.py:270] Final IR op priority after setting platform defaults: IrOpPriorityConfig(rms_norm=['native'], fused_add_rms_norm=['native'])
+(APIServer pid=2415035) INFO 11-16 20:57:41 [utils.py:174] No quantization signature detected from model files for "/home/dylan/.cache/huggingface/hub/models--allenai--OLMoE-1B-7B-0924/snapshots/6d84c48581ece794365f2b8e9cfb043c68ade9c5". The model will be loaded as float. To force a quantization method, pass "--quantization <method>" explicitly.
+(APIServer pid=2415035) WARNING 11-16 20:57:41 [platform.py:1067] GPU-specific parameter is not supported on Ascend. parameter=disable_cascade_attn, value=True, action: resetting to False.
+(APIServer pid=2415035) INFO 11-16 20:57:41 [platform.py:1277] The timeout interval of the HCCL operator is 1836s. Timeout in seconds for execute_model RPC calls in multiprocessing must be greater than 1836s, Set VLLM_EXECUTE_MODEL_TIMEOUT_SECONDS=3000
+(APIServer pid=2415035) INFO 11-16 20:57:41 [ascend_config.py:893] Dynamic EPLB is False
+(APIServer pid=2415035) INFO 11-16 20:57:41 [ascend_config.py:894] The number of redundant experts is 0
+(APIServer pid=2415035) INFO 11-16 20:57:41 [ascend_config.py:360] AscendConfig.weight_nz_mode falls back to environment variable VLLM_ASCEND_ENABLE_NZ with value 2. Please use additional_config.weight_nz_mode instead, because VLLM_ASCEND_ENABLE_NZ will be removed in the next release.
+(APIServer pid=2415035) INFO 11-16 20:57:41 [utils.py:1404] Block size is set to 128 if prefix cache or chunked prefill is enabled.
+(APIServer pid=2415035) INFO 11-16 20:57:41 [platform.py:790] Set PYTORCH_NPU_ALLOC_CONF=expandable_segments:True
+(APIServer pid=2415035) INFO 11-16 20:57:41 [compilation.py:321] Enabled custom fusions: norm_quant, act_quant
+/home/dylan/moe-reliability-ascend/.venv/lib/python3.12/site-packages/torch_npu/utils/collect_env.py:58: UserWarning: Warning: The /usr/local/Ascend/cann-9.1.0 owner does not match the current owner.
+  warnings.warn(f"Warning: The {path} owner does not match the current owner.")
+/home/dylan/moe-reliability-ascend/.venv/lib/python3.12/site-packages/torch_npu/utils/collect_env.py:58: UserWarning: Warning: The /usr/local/Ascend/cann-9.1.0/aarch64-linux/ascend_ops_install.info owner does not match the current owner.
+  warnings.warn(f"Warning: The {path} owner does not match the current owner.")
+/home/dylan/moe-reliability-ascend/.venv/lib/python3.12/site-packages/torch_npu/utils/collect_env.py:58: UserWarning: Warning: The /usr/local/Ascend/cann-9.1.0 owner does not match the current owner.
+  warnings.warn(f"Warning: The {path} owner does not match the current owner.")
+/home/dylan/moe-reliability-ascend/.venv/lib/python3.12/site-packages/torch_npu/utils/collect_env.py:58: UserWarning: Warning: The /usr/local/Ascend/cann-9.1.0/aarch64-linux/ascend_ops_install.info owner does not match the current owner.
+  warnings.warn(f"Warning: The {path} owner does not match the current owner.")
+INFO 11-16 20:57:50 [__init__.py:44] Available plugins for group vllm.platform_plugins:
+INFO 11-16 20:57:50 [__init__.py:46] - ascend -> vllm_ascend:register
+INFO 11-16 20:57:50 [__init__.py:49] All plugins in this group will be loaded. Set `VLLM_PLUGINS` to control which plugins to load.
+INFO 11-16 20:57:50 [__init__.py:238] Platform plugin ascend is activated
+INFO 11-16 20:57:50 [platform.py:62] Breakable cudagraph is force disabled on Ascend because DeepSeek V4 PIECEWISE cudagraph is not supported yet.
+ERROR 11-16 20:57:59 [config.py:29] Failed to import Triton kernels. Please make sure your triton version is compatible. Error: cannot import name 'constexpr_function' from 'triton.runtime.jit' (/home/dylan/moe-reliability-ascend/.venv/lib/python3.12/site-packages/triton/runtime/jit.py)
+(EngineCore pid=2416456) 2026-11-16 20:57:59,308 - 2416456 - ServiceProfiler - INFO - VLLM_USE_V1 not set, auto-detected via vLLM 0.23.0: default 1
+(EngineCore pid=2416456) INFO 11-16 20:57:59 [__init__.py:115] Registered model loader `<class 'vllm_ascend.model_loader.netloader.netloader.ModelNetLoaderElastic'>` with load format `netloader`
+(EngineCore pid=2416456) INFO 11-16 20:57:59 [__init__.py:115] Registered model loader `<class 'vllm_ascend.model_loader.rfork.rfork_loader.RForkModelLoader'>` with load format `rfork`
+(EngineCore pid=2416456) INFO 11-16 20:57:59 [core.py:113] Initializing a V1 LLM engine (v0.23.0) with config: model='/home/dylan/.cache/huggingface/hub/models--allenai--OLMoE-1B-7B-0924/snapshots/6d84c48581ece794365f2b8e9cfb043c68ade9c5', speculative_config=None, tokenizer='/home/dylan/.cache/huggingface/hub/models--allenai--OLMoE-1B-7B-0924/snapshots/6d84c48581ece794365f2b8e9cfb043c68ade9c5', skip_tokenizer_init=False, tokenizer_mode=auto, revision=None, tokenizer_revision=None, trust_remote_code=True, dtype=torch.bfloat16, max_seq_len=2048, download_dir=None, load_format=auto, tensor_parallel_size=1, pipeline_parallel_size=1, data_parallel_size=1, decode_context_parallel_size=1, dcp_comm_backend=ag_rs, disable_custom_all_reduce=True, quantization=None, quantization_config=None, enforce_eager=False, enable_return_routed_experts=False, kv_cache_dtype=auto, device_config=npu, structured_outputs_config=StructuredOutputsConfig(backend='auto', disable_any_whitespace=False, disable_additional_properties=False, reasoning_parser='', reasoning_parser_plugin='', enable_in_reasoning=False), observability_config=ObservabilityConfig(show_hidden_metrics_for_version=None, otlp_traces_endpoint=None, collect_detailed_traces=None, kv_cache_metrics=False, kv_cache_metrics_sample=0.01, cudagraph_metrics=False, enable_layerwise_nvtx_tracing=False, enable_mfu_metrics=False, enable_mm_processor_stats=False, enable_logging_iteration_details=False), seed=0, served_model_name=model, enable_prefix_caching=True, enable_chunked_prefill=True, pooler_config=None, compilation_config={'mode': <CompilationMode.VLLM_COMPILE: 3>, 'debug_dump_path': None, 'cache_dir': '', 'compile_cache_save_format': 'binary', 'backend': 'vllm_ascend.compilation.compiler_interface.AscendCompiler', 'custom_ops': ['all'], 'ir_enable_torch_wrap': False, 'splitting_ops': ['vllm::unified_attention_with_output', 'vllm::unified_mla_attention_with_output', 'vllm::mamba_mixer2', 'vllm::mamba_mixer', 'vllm::short_conv', 'vllm::linear_attention', 'vllm::plamo2_mamba_mixer', 'vllm::qwen_gdn_attention_core', 'vllm::gdn_attention_core_xpu', 'vllm::olmo_hybrid_gdn_full_forward', 'vllm::kda_attention', 'vllm::sparse_attn_indexer', 'vllm::rocm_aiter_sparse_attn_indexer', 'vllm::deepseek_v4_attention', 'vllm::unified_kv_cache_update', 'vllm::unified_mla_kv_cache_update', 'vllm::mla_forward', 'vllm::dsa_forward'], 'compile_mm_encoder': False, 'cudagraph_mm_encoder': False, 'encoder_cudagraph_token_budgets': [], 'encoder_cudagraph_max_vision_items_per_batch': 0, 'encoder_cudagraph_max_frames_per_batch': None, 'compile_sizes': [], 'compile_ranges_endpoints': [2048], 'inductor_compile_config': {'enable_auto_functionalized_v2': False, 'size_asserts': False, 'alignment_asserts': False, 'scalar_asserts': False, 'combo_kernels': True, 'benchmark_combo_kernel': True}, 'inductor_passes': {}, 'cudagraph_mode': <CUDAGraphMode.FULL_AND_PIECEWISE: (2, 1)>, 'cudagraph_num_of_warmups': 1, 'cudagraph_capture_sizes': [1, 2, 4, 8, 16, 24, 32, 40, 48, 56, 64, 72, 80, 88, 96, 104, 112, 120, 128, 136, 144, 152, 160, 168, 176, 184, 192, 200, 208, 216, 224, 232, 240, 248, 256], 'cudagraph_copy_inputs': False, 'cudagraph_specialize_lora': True, 'use_inductor_graph_partition': False, 'pass_config': {'fuse_norm_quant': True, 'fuse_act_quant': True, 'fuse_attn_quant': False, 'enable_sp': False, 'fuse_gemm_comms': False, 'fuse_allreduce_rms': False, 'fuse_rope_kvcache_cat_mla': False, 'fuse_act_padding': False}, 'max_cudagraph_capture_size': 256, 'dynamic_shapes_config': {'type': <DynamicShapesType.BACKED: 'backed'>, 'evaluate_guards': False, 'assume_32_bit_indexing': False}, 'local_cache_dir': None, 'fast_moe_cold_start': True, 'static_all_moe_layers': []}, kernel_config=KernelConfig(ir_op_priority=IrOpPriorityConfig(rms_norm=['native'], fused_add_rms_norm=['native']), enable_flashinfer_autotune=True, moe_backend='auto', linear_backend='auto')
+(EngineCore pid=2416456) `Qwen2VLImageProcessorFast` is deprecated. The `Fast` suffix for image processors has been removed; use `Qwen2VLImageProcessor` instead.
+(EngineCore pid=2416456) INFO 11-16 20:58:00 [ascend_config.py:893] Dynamic EPLB is False
+(EngineCore pid=2416456) INFO 11-16 20:58:00 [ascend_config.py:894] The number of redundant experts is 0
+(EngineCore pid=2416456) INFO 11-16 20:58:00 [ascend_config.py:360] AscendConfig.weight_nz_mode falls back to environment variable VLLM_ASCEND_ENABLE_NZ with value 2. Please use additional_config.weight_nz_mode instead, because VLLM_ASCEND_ENABLE_NZ will be removed in the next release.
+(EngineCore pid=2416456) ERROR 11-16 20:58:03 [core.py:1195] EngineCore failed to start.
+(EngineCore pid=2416456) ERROR 11-16 20:58:03 [core.py:1195] Traceback (most recent call last):
+(EngineCore pid=2416456) ERROR 11-16 20:58:03 [core.py:1195]   File "/home/dylan/moe-reliability-ascend/.venv/lib/python3.12/site-packages/vllm/v1/engine/core.py", line 1164, in run_engine_core
+(EngineCore pid=2416456) ERROR 11-16 20:58:03 [core.py:1195]     engine_core = EngineCoreProc(*args, engine_index=dp_rank, **kwargs)
+(EngineCore pid=2416456) ERROR 11-16 20:58:03 [core.py:1195]                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+(EngineCore pid=2416456) ERROR 11-16 20:58:03 [core.py:1195]   File "/home/dylan/moe-reliability-ascend/.venv/lib/python3.12/site-packages/vllm/tracing/otel.py", line 178, in sync_wrapper
+(EngineCore pid=2416456) ERROR 11-16 20:58:03 [core.py:1195]     return func(*args, **kwargs)
+(EngineCore pid=2416456) ERROR 11-16 20:58:03 [core.py:1195]            ^^^^^^^^^^^^^^^^^^^^^
+(EngineCore pid=2416456) ERROR 11-16 20:58:03 [core.py:1195]   File "/home/dylan/moe-reliability-ascend/.venv/lib/python3.12/site-packages/vllm/v1/engine/core.py", line 930, in __init__
+(EngineCore pid=2416456) ERROR 11-16 20:58:03 [core.py:1195]     super().__init__(
+(EngineCore pid=2416456) ERROR 11-16 20:58:03 [core.py:1195]   File "/home/dylan/moe-reliability-ascend/.venv/lib/python3.12/site-packages/vllm/v1/engine/core.py", line 122, in __init__
+(EngineCore pid=2416456) ERROR 11-16 20:58:03 [core.py:1195]     self.model_executor = executor_class(vllm_config)
+(EngineCore pid=2416456) ERROR 11-16 20:58:03 [core.py:1195]                           ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+(EngineCore pid=2416456) ERROR 11-16 20:58:03 [core.py:1195]   File "/home/dylan/moe-reliability-ascend/.venv/lib/python3.12/site-packages/vllm/tracing/otel.py", line 178, in sync_wrapper
+(EngineCore pid=2416456) ERROR 11-16 20:58:03 [core.py:1195]     return func(*args, **kwargs)
+(EngineCore pid=2416456) ERROR 11-16 20:58:03 [core.py:1195]            ^^^^^^^^^^^^^^^^^^^^^
+(EngineCore pid=2416456) ERROR 11-16 20:58:03 [core.py:1195]   File "/home/dylan/moe-reliability-ascend/.venv/lib/python3.12/site-packages/vllm/v1/executor/abstract.py", line 109, in __init__
+(EngineCore pid=2416456) ERROR 11-16 20:58:03 [core.py:1195]     self._init_executor()
+(EngineCore pid=2416456) ERROR 11-16 20:58:03 [core.py:1195]   File "/home/dylan/moe-reliability-ascend/.venv/lib/python3.12/site-packages/vllm/v1/executor/uniproc_executor.py", line 63, in _init_executor
+(EngineCore pid=2416456) ERROR 11-16 20:58:03 [core.py:1195]     self.driver_worker.init_device()
+(EngineCore pid=2416456) ERROR 11-16 20:58:03 [core.py:1195]   File "/home/dylan/moe-reliability-ascend/.venv/lib/python3.12/site-packages/vllm/v1/worker/worker_base.py", line 325, in init_device
+(EngineCore pid=2416456) ERROR 11-16 20:58:03 [core.py:1195]     self.worker.init_device()  # type: ignore
+(EngineCore pid=2416456) ERROR 11-16 20:58:03 [core.py:1195]     ^^^^^^^^^^^^^^^^^^^^^^^^^
+(EngineCore pid=2416456) ERROR 11-16 20:58:03 [core.py:1195]   File "/home/dylan/moe-reliability-ascend/.venv/lib/python3.12/site-packages/vllm_ascend/worker/worker.py", line 509, in init_device
+(EngineCore pid=2416456) ERROR 11-16 20:58:03 [core.py:1195]     self.device = self._init_device()
+(EngineCore pid=2416456) ERROR 11-16 20:58:03 [core.py:1195]                   ^^^^^^^^^^^^^^^^^^^
+(EngineCore pid=2416456) ERROR 11-16 20:58:03 [core.py:1195]   File "/home/dylan/moe-reliability-ascend/.venv/lib/python3.12/site-packages/vllm_ascend/worker/worker.py", line 472, in _init_device
+(EngineCore pid=2416456) ERROR 11-16 20:58:03 [core.py:1195]     raise ValueError(
+(EngineCore pid=2416456) ERROR 11-16 20:58:03 [core.py:1195] ValueError: Free memory on device (30.58/60.96 GiB) on startup is less than desired GPU memory utilization (0.92, 56.08 GiB). Decrease GPU memory utilization or reduce GPU memory used by other processes.
+(EngineCore pid=2416456) Process EngineCore:
+(EngineCore pid=2416456) Traceback (most recent call last):
+(EngineCore pid=2416456)   File "/home/dylan/.local/share/uv/python/cpython-3.12.14-linux-aarch64-gnu/lib/python3.12/multiprocessing/process.py", line 314, in _bootstrap
+(EngineCore pid=2416456)     self.run()
+(EngineCore pid=2416456)   File "/home/dylan/.local/share/uv/python/cpython-3.12.14-linux-aarch64-gnu/lib/python3.12/multiprocessing/process.py", line 108, in run
+(EngineCore pid=2416456)     self._target(*self._args, **self._kwargs)
+(EngineCore pid=2416456)   File "/home/dylan/moe-reliability-ascend/.venv/lib/python3.12/site-packages/vllm_ascend/patch/platform/patch_balance_schedule.py", line 692, in run_engine_core
+(EngineCore pid=2416456)     return _ORIGINAL_RUN_ENGINE_CORE(*args, dp_rank=dp_rank, local_dp_rank=local_dp_rank, **kwargs)
+(EngineCore pid=2416456)            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+(EngineCore pid=2416456)   File "/home/dylan/moe-reliability-ascend/.venv/lib/python3.12/site-packages/vllm/v1/engine/core.py", line 1199, in run_engine_core
+(EngineCore pid=2416456)     raise e
+(EngineCore pid=2416456)   File "/home/dylan/moe-reliability-ascend/.venv/lib/python3.12/site-packages/vllm/v1/engine/core.py", line 1164, in run_engine_core
+(EngineCore pid=2416456)     engine_core = EngineCoreProc(*args, engine_index=dp_rank, **kwargs)
+(EngineCore pid=2416456)                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+(EngineCore pid=2416456)   File "/home/dylan/moe-reliability-ascend/.venv/lib/python3.12/site-packages/vllm/tracing/otel.py", line 178, in sync_wrapper
+(EngineCore pid=2416456)     return func(*args, **kwargs)
+(EngineCore pid=2416456)            ^^^^^^^^^^^^^^^^^^^^^
+(EngineCore pid=2416456)   File "/home/dylan/moe-reliability-ascend/.venv/lib/python3.12/site-packages/vllm/v1/engine/core.py", line 930, in __init__
+(EngineCore pid=2416456)     super().__init__(
+(EngineCore pid=2416456)   File "/home/dylan/moe-reliability-ascend/.venv/lib/python3.12/site-packages/vllm/v1/engine/core.py", line 122, in __init__
+(EngineCore pid=2416456)     self.model_executor = executor_class(vllm_config)
+(EngineCore pid=2416456)                           ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+(EngineCore pid=2416456)   File "/home/dylan/moe-reliability-ascend/.venv/lib/python3.12/site-packages/vllm/tracing/otel.py", line 178, in sync_wrapper
+(EngineCore pid=2416456)     return func(*args, **kwargs)
+(EngineCore pid=2416456)            ^^^^^^^^^^^^^^^^^^^^^
+(EngineCore pid=2416456)   File "/home/dylan/moe-reliability-ascend/.venv/lib/python3.12/site-packages/vllm/v1/executor/abstract.py", line 109, in __init__
+(EngineCore pid=2416456)     self._init_executor()
+(EngineCore pid=2416456)   File "/home/dylan/moe-reliability-ascend/.venv/lib/python3.12/site-packages/vllm/v1/executor/uniproc_executor.py", line 63, in _init_executor
+(EngineCore pid=2416456)     self.driver_worker.init_device()
+(EngineCore pid=2416456)   File "/home/dylan/moe-reliability-ascend/.venv/lib/python3.12/site-packages/vllm/v1/worker/worker_base.py", line 325, in init_device
+(EngineCore pid=2416456)     self.worker.init_device()  # type: ignore
+(EngineCore pid=2416456)     ^^^^^^^^^^^^^^^^^^^^^^^^^
+(EngineCore pid=2416456)   File "/home/dylan/moe-reliability-ascend/.venv/lib/python3.12/site-packages/vllm_ascend/worker/worker.py", line 509, in init_device
+(EngineCore pid=2416456)     self.device = self._init_device()
+(EngineCore pid=2416456)                   ^^^^^^^^^^^^^^^^^^^
+(EngineCore pid=2416456)   File "/home/dylan/moe-reliability-ascend/.venv/lib/python3.12/site-packages/vllm_ascend/worker/worker.py", line 472, in _init_device
+(EngineCore pid=2416456)     raise ValueError(
+(EngineCore pid=2416456) ValueError: Free memory on device (30.58/60.96 GiB) on startup is less than desired GPU memory utilization (0.92, 56.08 GiB). Decrease GPU memory utilization or reduce GPU memory used by other processes.
+(APIServer pid=2415035) Traceback (most recent call last):
+(APIServer pid=2415035)   File "/home/dylan/moe-reliability-ascend/.venv/bin/vllm", line 10, in <module>
+(APIServer pid=2415035)     sys.exit(main())
+(APIServer pid=2415035)              ^^^^^^
+(APIServer pid=2415035)   File "/home/dylan/moe-reliability-ascend/.venv/lib/python3.12/site-packages/vllm/entrypoints/cli/main.py", line 95, in main
+(APIServer pid=2415035)     args.dispatch_function(args)
+(APIServer pid=2415035)   File "/home/dylan/moe-reliability-ascend/.venv/lib/python3.12/site-packages/vllm/entrypoints/cli/serve.py", line 148, in cmd
+(APIServer pid=2415035)     uvloop.run(run_server(args))
+(APIServer pid=2415035)   File "/home/dylan/moe-reliability-ascend/.venv/lib/python3.12/site-packages/uvloop/__init__.py", line 96, in run
+(APIServer pid=2415035)     return __asyncio.run(
+(APIServer pid=2415035)            ^^^^^^^^^^^^^^
+(APIServer pid=2415035)   File "/home/dylan/.local/share/uv/python/cpython-3.12.14-linux-aarch64-gnu/lib/python3.12/asyncio/runners.py", line 195, in run
+(APIServer pid=2415035)     return runner.run(main)
+(APIServer pid=2415035)            ^^^^^^^^^^^^^^^^
+(APIServer pid=2415035)   File "/home/dylan/.local/share/uv/python/cpython-3.12.14-linux-aarch64-gnu/lib/python3.12/asyncio/runners.py", line 118, in run
+(APIServer pid=2415035)     return self._loop.run_until_complete(task)
+(APIServer pid=2415035)            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+(APIServer pid=2415035)   File "uvloop/loop.pyx", line 1518, in uvloop.loop.Loop.run_until_complete
+(APIServer pid=2415035)   File "/home/dylan/moe-reliability-ascend/.venv/lib/python3.12/site-packages/uvloop/__init__.py", line 48, in wrapper
+(APIServer pid=2415035)     return await main
+(APIServer pid=2415035)            ^^^^^^^^^^
+(APIServer pid=2415035)   File "/home/dylan/moe-reliability-ascend/.venv/lib/python3.12/site-packages/vllm/entrypoints/openai/api_server.py", line 665, in run_server
+(APIServer pid=2415035)     await run_server_worker(listen_address, sock, args, **uvicorn_kwargs)
+(APIServer pid=2415035)   File "/home/dylan/moe-reliability-ascend/.venv/lib/python3.12/site-packages/vllm/entrypoints/openai/api_server.py", line 679, in run_server_worker
+(APIServer pid=2415035)     async with build_async_engine_client(
+(APIServer pid=2415035)                ^^^^^^^^^^^^^^^^^^^^^^^^^^
+(APIServer pid=2415035)   File "/home/dylan/.local/share/uv/python/cpython-3.12.14-linux-aarch64-gnu/lib/python3.12/contextlib.py", line 210, in __aenter__
+(APIServer pid=2415035)     return await anext(self.gen)
+(APIServer pid=2415035)            ^^^^^^^^^^^^^^^^^^^^^
+(APIServer pid=2415035)   File "/home/dylan/moe-reliability-ascend/.venv/lib/python3.12/site-packages/vllm/entrypoints/openai/api_server.py", line 99, in build_async_engine_client
+(APIServer pid=2415035)     async with build_async_engine_client_from_engine_args(
+(APIServer pid=2415035)                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+(APIServer pid=2415035)   File "/home/dylan/.local/share/uv/python/cpython-3.12.14-linux-aarch64-gnu/lib/python3.12/contextlib.py", line 210, in __aenter__
+(APIServer pid=2415035)     return await anext(self.gen)
+(APIServer pid=2415035)            ^^^^^^^^^^^^^^^^^^^^^
+(APIServer pid=2415035)   File "/home/dylan/moe-reliability-ascend/.venv/lib/python3.12/site-packages/vllm/entrypoints/openai/api_server.py", line 135, in build_async_engine_client_from_engine_args
+(APIServer pid=2415035)     async_llm = AsyncLLM.from_vllm_config(
+(APIServer pid=2415035)                 ^^^^^^^^^^^^^^^^^^^^^^^^^^
+(APIServer pid=2415035)   File "/home/dylan/moe-reliability-ascend/.venv/lib/python3.12/site-packages/vllm/v1/engine/async_llm.py", line 217, in from_vllm_config
+(APIServer pid=2415035)     return cls(
+(APIServer pid=2415035)            ^^^^
+(APIServer pid=2415035)   File "/home/dylan/moe-reliability-ascend/.venv/lib/python3.12/site-packages/vllm/v1/engine/async_llm.py", line 146, in __init__
+(APIServer pid=2415035)     self.engine_core = EngineCoreClient.make_async_mp_client(
+(APIServer pid=2415035)                        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+(APIServer pid=2415035)   File "/home/dylan/moe-reliability-ascend/.venv/lib/python3.12/site-packages/vllm/tracing/otel.py", line 178, in sync_wrapper
+(APIServer pid=2415035)     return func(*args, **kwargs)
+(APIServer pid=2415035)            ^^^^^^^^^^^^^^^^^^^^^
+(APIServer pid=2415035)   File "/home/dylan/moe-reliability-ascend/.venv/lib/python3.12/site-packages/vllm/v1/engine/core_client.py", line 131, in make_async_mp_client
+(APIServer pid=2415035)     return AsyncMPClient(*client_args)
+(APIServer pid=2415035)            ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+(APIServer pid=2415035)   File "/home/dylan/moe-reliability-ascend/.venv/lib/python3.12/site-packages/vllm/tracing/otel.py", line 178, in sync_wrapper
+(APIServer pid=2415035)     return func(*args, **kwargs)
+(APIServer pid=2415035)            ^^^^^^^^^^^^^^^^^^^^^
+(APIServer pid=2415035)   File "/home/dylan/moe-reliability-ascend/.venv/lib/python3.12/site-packages/vllm/v1/engine/core_client.py", line 948, in __init__
+(APIServer pid=2415035)     super().__init__(
+(APIServer pid=2415035)   File "/home/dylan/moe-reliability-ascend/.venv/lib/python3.12/site-packages/vllm/v1/engine/core_client.py", line 570, in __init__
+(APIServer pid=2415035)     with launch_core_engines(
+(APIServer pid=2415035)          ^^^^^^^^^^^^^^^^^^^^
+(APIServer pid=2415035)   File "/home/dylan/.local/share/uv/python/cpython-3.12.14-linux-aarch64-gnu/lib/python3.12/contextlib.py", line 144, in __exit__
+(APIServer pid=2415035)     next(self.gen)
+(APIServer pid=2415035)   File "/home/dylan/moe-reliability-ascend/.venv/lib/python3.12/site-packages/vllm/v1/engine/utils.py", line 1190, in launch_core_engines
+(APIServer pid=2415035)     wait_for_engine_startup(
+(APIServer pid=2415035)   File "/home/dylan/moe-reliability-ascend/.venv/lib/python3.12/site-packages/vllm/v1/engine/utils.py", line 1249, in wait_for_engine_startup
+(APIServer pid=2415035)     raise RuntimeError(
+(APIServer pid=2415035) RuntimeError: Engine core initialization failed. See root cause above. Failed core proc(s): {}
+(APIServer pid=2415035) [ERROR] 2026-11-16-20:58:09 (PID:2415035, Device:-1, RankID:-1) ERR99999 UNKNOWN applicaiton exception

@@ -197,6 +197,8 @@ def test_gsm8k_extraction(text, ans):
 # One case per captured node log (tests/fixtures/logs/); see the comments in fermat_node/failure.py.
 @pytest.mark.parametrize("fixture,hint,infra,decided_by", [
     ("devices_busy_free_memory.log", "devices_busy", True, "Free memory on device (4.31/60.96 GiB)"),
+    # a colleague took our device between two server instances of a confirm trial (olmoe-smoke, t0009)
+    ("devices_busy_olmoe_trial.log", "devices_busy", True, "Free memory on device (30.58/60.96 GiB)"),
     ("env_libatb_missing.log", "env_broken", True, "OSError: libatb.so: cannot open shared object file"),
     ("env_libopapi_missing.log", "env_broken", True, "not in libopapi.so"),
     ("missing_acl_pythonpath.log", "env_broken", True, "No module named 'acl'"),

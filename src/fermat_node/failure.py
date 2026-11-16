@@ -26,7 +26,8 @@ INFRA_HINTS: frozenset[str] = frozenset({"devices_busy", "env_broken"})
 IDLE_FREE_FRACTION_MIN = 0.97
 
 # vLLM's start-up memory check ("Free memory on device (4.31/60.96 GiB) on startup is less than
-# desired GPU memory utilization (0.7, 42.67 GiB)"). Fixture: devices_busy_free_memory.log.
+# desired GPU memory utilization (0.7, 42.67 GiB)"). Fixtures: devices_busy_free_memory.log, and
+# devices_busy_olmoe_trial.log (a colleague took our device between two instances of a confirm trial).
 _FREE_MEMORY = re.compile(
     r"Free memory on device \((?P<free>[\d.]+)/(?P<total>[\d.]+) GiB\) on startup is less than desired")
 
