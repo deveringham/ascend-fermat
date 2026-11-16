@@ -1,0 +1,31 @@
+# .anode/exclude — rsync exclude patterns for `anode sync` / `anode run`.
+#
+# The sync runs with --delete. Anything that is created ON THE NODE inside the
+# project directory and must survive the next sync has to be listed here,
+# otherwise the next `anode run` deletes it. Excluded paths are neither sent
+# nor deleted. .git/ and .venv/ are always excluded by anode itself.
+
+# The node's virtualenv: aarch64 with torch_npu, a different dependency set.
+.venv/
+
+# Outputs flow back with `anode pull`, never forward.
+/results/
+# fermat session data is written on the node and pulled back, never pushed.
+/runs/
+# NOTE: .fermat-outbox/ must NOT be excluded: --snapshot carries trial specs to the node.
+
+# Things built or downloaded on the node. A leading / anchors a pattern to the
+# project root; without it, it matches a directory of that name at any depth.
+/models/
+/checkpoints/
+/.cache/
+
+# Local clutter.
+__pycache__/
+*.pyc
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.ipynb_checkpoints/
+.DS_Store

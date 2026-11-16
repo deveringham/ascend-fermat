@@ -1,0 +1,144 @@
+"""Build TrialSpecs: server argv from a materialised config, and the fixed bench command (§9.3, §11.0)."""
+
+from __future__ import annotations
+
+import json
+
+from .config import Config
+from .models import (AccuracyPlan, Arm, BenchPlan, EffectiveConfig, QuestionSet, ServerConfig,
+                     TrialSpec, Workload)
+
+PROXY_FILE = "data/gsm8k/proxy.jsonl"
+HELDOUT_FILE = "data/gsm8k/heldout.jsonl"
+REFPROMPTS_FILE = "data/gsm8k/refprompts.jsonl"
+
+
+def tp_of(eff: EffectiveConfig, cfg: Config) -> int:
+    return int(eff.server_args.get("tensor-parallel-size", cfg.workload.tp))
+
+
+def devices_of(eff: EffectiveConfig, cfg: Config) -> int:
+    dp = int(eff.server_args.get("data-parallel-size", 1))
+    return tp_of(eff, cfg) * dp
+
+
+def server_config(eff: EffectiveConfig, cfg: Config) -> ServerConfig:
+    """argv after `vllm serve <path>` (the driver adds served name, host, port, seed)."""
+    args = ["--max-model-len", str(cfg.workload.max_model_len)]
+    if "tensor-parallel-size" not in eff.server_args:
+        args += ["--tensor-parallel-size", str(cfg.workload.tp)]
+    if cfg.model.trust_remote_code:
+        args.append("--trust-remote-code")
+    for k in sorted(eff.server_args):
+        v = eff.server_args[k]
+        if isinstance(v, bool):
+            args.append(f"--{k}" if v else f"--no-{k}")
+        elif isinstance(v, list):
+            args += [f"--{k}"] + [str(x) for x in v]
+        else:
+            args += [f"--{k}", str(v)]
+    if eff.compilation_config:
+        args += ["--compilation-config", json.dumps(eff.compilation_config, sort_keys=True, separators=(",", ":"))]
+    if eff.additional_config:
+        args += ["--additional-config", json.dumps(eff.additional_config, sort_keys=True, separators=(",", ":"))]
+    return ServerConfig(args=args, env=dict(sorted(eff.env.items())), devices=devices_of(eff, cfg))
+
+
+def bench_command(cfg: Config) -> list[str]:
+    """The fixed benchmark command (§11.0). Proposers can never change it."""
+    w = cfg.workload
+    cmd = ["vllm", "bench", "serve", "--backend", "vllm", "--base-url", "{base_url}",
+           "--model", cfg.model.served_name, "--tokenizer", cfg.model.path, "--dataset-name", "random",
+           "--random-input-len", str(w.isl), "--random-output-len", str(w.osl), "--ignore-eos",
+           "--num-prompts", "{num_prompts}", "--max-concurrency", "{concurrency}", "--seed", str(w.seed),
+           "--percentile-metrics", "ttft,tpot,itl,e2el", "--metric-percentiles", "50,90,99",
+           "--save-result", "--result-dir", "{result_dir}", "--result-filename", "{result_filename}"]
+    if cfg.model.trust_remote_code:
+        cmd.append("--trust-remote-code")
+    return cmd
+
+
+def workload(cfg: Config) -> Workload:
+    return Workload(**cfg.workload.model_dump())
+
+
+def order_from_pattern(pattern: str) -> tuple[list[int], list[int]]:
+    a = [i for i, c in enumerate(pattern) if c == "A"]
+    b = [i for i, c in enumerate(pattern) if c == "B"]
+    return a, b
+
+
+def _spec(cfg: Config, session_id: str, trial_id: str, kind: str, arms: list[Arm], *,
+          num_prompts: int, benches: int, accuracy: AccuracyPlan | None,
+          concurrency: list[int] | None = None, check_foreign: bool = True) -> TrialSpec:
+    return TrialSpec(
+        trial_id=trial_id, session_id=session_id, kind=kind, arms=arms, workload=workload(cfg),
+        accuracy=accuracy,
+        bench_plan=BenchPlan(num_prompts=num_prompts, warmup_prompts=cfg.workload.warmup_prompts,
+                             benches_per_server=benches,
+                             concurrency=concurrency or [cfg.workload.concurrency], command=bench_command(cfg)),
+        output_dir=f"{cfg.session.data_root}/{session_id}/trials/{trial_id}",
+        startup_timeout_s=int(cfg.node.startup_timeout_min * 60),
+        model_path=cfg.model.path, served_name=cfg.model.served_name, check_foreign=check_foreign)
+
+
+def _acc(cfg: Config, arms: list[str], sets: list[str]) -> AccuracyPlan:
+    qs = []
+    if "proxy" in sets:
+        qs.append(QuestionSet(name="proxy", file=PROXY_FILE, n=cfg.accuracy.proxy_size))
+    if "heldout" in sets:
+        qs.append(QuestionSet(name="heldout", file=HELDOUT_FILE, n=cfg.accuracy.heldout_size))
+    return AccuracyPlan(arms=arms, sets=qs, refprompts_file=REFPROMPTS_FILE,
+                        concurrency=cfg.accuracy.concurrency, max_tokens=cfg.accuracy.max_tokens)
+
+
+def baseline_spec(cfg: Config, sid: str, tid: str, stock: EffectiveConfig) -> TrialSpec:
+    arm = Arm(label="stock", server=server_config(stock, cfg), order=[0, 1, 2])
+    return _spec(cfg, sid, tid, "baseline", [arm], num_prompts=cfg.workload.num_prompts,
+                 benches=cfg.measure.benches_per_server, accuracy=_acc(cfg, ["stock"], ["proxy", "heldout"]))
+
+
+def screen_spec(cfg: Config, sid: str, tid: str, label: str, eff: EffectiveConfig) -> TrialSpec:
+    arm = Arm(label=label, server=server_config(eff, cfg), order=[0])
+    return _spec(cfg, sid, tid, "screen", [arm], num_prompts=cfg.workload.screen_num_prompts,
+                 benches=1, accuracy=None)
+
+
+def confirm_spec(cfg: Config, sid: str, tid: str, inc_label: str, inc: EffectiveConfig,
+                 cand_label: str, cand: EffectiveConfig, *, kind: str = "confirm",
+                 acc_sets: tuple[str, ...] = ("proxy",)) -> TrialSpec:
+    a, b = order_from_pattern(cfg.measure.confirm_pattern)
+    arms = [Arm(label=inc_label, server=server_config(inc, cfg), order=a),
+            Arm(label=cand_label, server=server_config(cand, cfg), order=b)]
+    return _spec(cfg, sid, tid, kind, arms, num_prompts=cfg.workload.num_prompts,
+                 benches=cfg.measure.benches_per_server, accuracy=_acc(cfg, [cand_label], list(acc_sets)))
+
+
+def noise_spec(cfg: Config, sid: str, tid: str, stock: EffectiveConfig) -> TrialSpec:
+    arm = Arm(label="stock", server=server_config(stock, cfg), order=[0, 1, 2, 3])
+    return _spec(cfg, sid, tid, "noise", [arm], num_prompts=cfg.workload.num_prompts, benches=3, accuracy=None)
+
+
+def manual_spec(cfg: Config, sid: str, tid: str, kind: str, label: str, eff: EffectiveConfig,
+                with_accuracy: bool) -> TrialSpec:
+    """`fermat trial`: one arm, screening-sized unless kind is baseline/confirm."""
+    n = cfg.workload.screen_num_prompts if kind == "screen" else cfg.workload.num_prompts
+    benches = 1 if kind == "screen" else cfg.measure.benches_per_server
+    arm = Arm(label=label, server=server_config(eff, cfg), order=[0])
+    return _spec(cfg, sid, tid, kind, [arm], num_prompts=n, benches=benches,
+                 accuracy=_acc(cfg, [label], ["proxy"]) if with_accuracy else None)
+
+
+def estimate_seconds(spec: TrialSpec, *, startup_s: float = 300.0, out_tok_s: float | None = None,
+                     acc_s_per_q: float = 1.0) -> float:
+    """Rough running time of a trial, for budgets and --max-time."""
+    w, bp = spec.workload, spec.bench_plan
+    rate = out_tok_s or max(200.0, 25.0 * min(bp.concurrency))  # tok/s if nothing measured yet
+    per_bench = sum(bp.num_prompts * w.osl / (rate * min(1.0, c / w.concurrency) ** 0.7) for c in bp.concurrency)
+    warm = bp.warmup_prompts * w.osl / rate
+    per_instance = startup_s + warm + bp.benches_per_server * per_bench + 40  # +stop
+    acc = 0.0
+    if spec.accuracy:
+        nq = sum(q.n for q in spec.accuracy.sets)
+        acc = nq * acc_s_per_q * 16 / max(1, spec.accuracy.concurrency) + 60
+    return spec.n_instances() * per_instance + acc * len(spec.accuracy.arms if spec.accuracy else [])

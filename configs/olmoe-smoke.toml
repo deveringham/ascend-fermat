@@ -1,0 +1,39 @@
+# Development / smoke target (spec §3): OLMoE-1B-7B-0924, 1 NPU, BF16 (~14 GB).
+[session]
+name = "olmoe-smoke"
+
+[node]
+mode = "remote"
+npus = "0-3"
+max_parallel = 4
+trial_venv = "~/moe-reliability-ascend/.venv"   # read-only fallback (§9.5) until setup-venv
+startup_timeout_min = 20
+
+[model]
+path = "/home/dylan/.cache/huggingface/hub/models--allenai--OLMoE-1B-7B-0924/snapshots/6d84c48581ece794365f2b8e9cfb043c68ade9c5"
+served_name = "model"
+trust_remote_code = true
+family = "olmoe"
+moe = true
+mla = false
+
+[workload]
+isl = 1024
+osl = 256
+concurrency = 32
+num_prompts = 320
+screen_num_prompts = 128
+warmup_prompts = 64
+tp = 1
+max_model_len = 2048
+
+[budget]
+npu_hours = 2.0
+max_cycles = 2
+
+[proposer]
+kind = "llm"
+
+[llm]
+provider = "anthropic"
+model = "claude-opus-5-5"

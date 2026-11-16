@@ -1,0 +1,247 @@
+"""Trial driver (spec §9.3). Runs inside an anode job under the trial venv. Stdlib only.
+
+    python -m fermat_node.trial .fermat-outbox/<trial_id>-a<k>.json
+
+Exits 0 whenever it wrote a result.json (including failure statuses);
+a non-zero exit means the driver itself crashed.
+"""
+
+from __future__ import annotations
+
+import importlib.metadata as md
+import json
+import os
+import platform
+import signal
+import sys
+import time
+import traceback
+
+from . import accuracy, bench, failure
+from .server import Server, device_processes, tool_path, wait_devices_clear
+
+
+def _now() -> str:
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+
+
+def _versions() -> dict[str, str]:
+    out = {"python": platform.python_version()}
+    for key, dist in (("vllm", "vllm"), ("vllm_ascend", "vllm-ascend"), ("torch", "torch"),
+                      ("torch_npu", "torch-npu")):
+        try:
+            out[key] = md.version(dist)
+        except md.PackageNotFoundError:
+            pass
+    return out
+
+
+def _read_json(path: str | None) -> dict | None:
+    if not path:
+        return None
+    try:
+        with open(path, encoding="utf-8") as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return None
+
+
+def _write_atomic(path: str, doc: dict) -> None:
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(doc, f, indent=1)
+    os.replace(tmp, path)
+
+
+class _Stop(Exception):
+    pass
+
+
+def _on_signal(signum, frame):  # noqa: ARG001
+    raise _Stop(f"signal {signum}")
+
+
+class Driver:
+    def __init__(self, spec: dict, project_dir: str, code_dir: str):
+        self.spec = spec
+        self.code_dir = code_dir
+        self.out = os.path.join(project_dir, spec["output_dir"])
+        os.makedirs(self.out, exist_ok=True)
+        self.result_path = os.path.join(self.out, "result.json")
+        if os.path.exists(self.result_path):
+            os.remove(self.result_path)  # never leave a previous attempt's result in place
+        npus = os.environ.get("ANODE_NPUS", "")
+        self.devices = [int(x) for x in npus.split(",") if x.strip()]
+        self.port = int(os.environ.get("ANODE_PORT", "8000"))
+        job_dir = os.environ.get("ANODE_JOB_DIR")
+        self.job_dir = job_dir
+        self.result: dict = {
+            "trial_id": spec["trial_id"], "status": "ok", "attempt": spec.get("attempt", 0),
+            "arms": [{"arm": a["label"], "status": "ok", "startup_s": [], "failure_hint": None,
+                      "log_excerpt": None, "accuracy": None} for a in spec["arms"]],
+            "benches": [], "devices": self.devices,
+            "npus_start": _read_json(os.path.join(job_dir, "npus-start.json")) if job_dir else None,
+            "npus_end": None, "foreign_processes_seen": False, "versions": _versions(),
+            "started": _now(), "ended": "", "complete": False, "infra_reason": None,
+        }
+        self.server: Server | None = None
+
+    # -------------------------------------------------------------- helpers
+
+    def arm_out(self, label: str) -> dict:
+        return next(a for a in self.result["arms"] if a["arm"] == label)
+
+    def sequence(self) -> list[tuple[int, dict, int]]:
+        """[(position, arm, instance index within the arm)] in run order."""
+        seq = []
+        for arm in self.spec["arms"]:
+            for i, pos in enumerate(sorted(arm["order"])):
+                seq.append((pos, arm, i))
+        return sorted(seq, key=lambda t: t[0])
+
+    def save(self, complete: bool = False) -> None:
+        self.result["complete"] = complete
+        self.result["ended"] = _now()
+        arms = self.result["arms"]
+        if self.result["status"] != "infra_failed":
+            self.result["status"] = "ok" if all(a["status"] == "ok" for a in arms) else "partial"
+        _write_atomic(self.result_path, self.result)
+
+    def infra(self, reason: str) -> None:
+        self.result["status"] = "infra_failed"
+        self.result["infra_reason"] = reason
+
+    # -------------------------------------------------------------- one server instance
+
+    def run_instance(self, pos: int, arm: dict, idx: int, global_idx: int) -> None:
+        spec, wl, bp = self.spec, self.spec["workload"], self.spec["bench_plan"]
+        label = arm["label"]
+        ao = self.arm_out(label)
+
+        if spec.get("check_foreign", True) and self.devices:
+            busy = {d: p for d, p in device_processes(self.devices).items() if p}
+            if busy:
+                self.result["foreign_processes_seen"] = True
+                self.infra(f"devices taken: {busy}")
+                return
+
+        log_path = os.path.join(self.out, f"server-{global_idx}.log")
+        argv = [tool_path("vllm"), "serve", spec["model_path"], "--served-model-name", spec["served_name"],
+                "--host", "127.0.0.1", "--port", str(self.port), "--seed", str(wl["seed"])] + arm["server"]["args"]
+        self.server = srv = Server(argv, arm["server"].get("env", {}), log_path, self.port)
+        srv.start()
+        status, secs = srv.wait_ready(spec["startup_timeout_s"])
+        ao["startup_s"].append(round(secs, 1))
+        if status != "ok":
+            tail = srv.log_tail(80)
+            srv.stop()
+            self.server = None
+            hint = failure.classify(tail)
+            if failure.is_infra(hint):
+                self.infra(f"{hint} during start-up")
+            ao.update(status=status, failure_hint=hint, log_excerpt=tail)
+            return
+
+        base_url = srv.base_url
+        bench_timeout = max(900.0, 4.0 * bp["num_prompts"] * wl["osl"] * 0.2 / max(1, min(bp["concurrency"])))
+        # warm-up, discarded
+        bench.run_bench(bp["command"], base_url=base_url, result_dir=self.out,
+                        result_filename=f"warmup-{global_idx}.json", num_prompts=bp["warmup_prompts"],
+                        concurrency=bp["concurrency"][0], log_path=os.path.join(self.out, f"bench-{global_idx}.log"),
+                        timeout_s=bench_timeout)
+        for conc in bp["concurrency"]:
+            for b in range(bp["benches_per_server"]):
+                fname = f"bench-{global_idx}-c{conc}-{b}.json"
+                parsed, err = bench.run_bench(
+                    bp["command"], base_url=base_url, result_dir=self.out, result_filename=fname,
+                    num_prompts=bp["num_prompts"], concurrency=conc,
+                    log_path=os.path.join(self.out, f"bench-{global_idx}.log"), timeout_s=bench_timeout)
+                if parsed is None or parsed["failed"] > 0 or parsed["completed"] < bp["num_prompts"]:
+                    if not srv.alive():
+                        tail = srv.log_tail(80)
+                        ao.update(status="server_failed", failure_hint=failure.classify(tail), log_excerpt=tail)
+                    else:
+                        ao.update(status="bench_failed",
+                                  failure_hint=err or f"completed {parsed and parsed['completed']}, "
+                                                      f"failed {parsed and parsed['failed']}",
+                                  log_excerpt=srv.log_tail(80))
+                    self.stop_server()
+                    return
+                parsed.update(arm=label, position=pos, server_instance=global_idx, concurrency=conc)
+                self.result["benches"].append(parsed)
+
+        plan = spec.get("accuracy")
+        if plan and idx == 0 and label in plan["arms"]:
+            self.run_accuracy(plan, label, base_url, ao)
+        self.stop_server()
+
+    def run_accuracy(self, plan: dict, label: str, base_url: str, ao: dict) -> None:
+        client = accuracy.Client(base_url, self.spec["served_name"])
+        acc: dict = {"sets": {}, "ref_outputs": None, "degenerate": False, "degenerate_reason": None}
+        if plan.get("refprompts_file"):
+            prompts = accuracy.load_jsonl(os.path.join(self.code_dir, plan["refprompts_file"]))
+            outs, degen, why = accuracy.degeneracy(client, prompts, plan.get("ref_max_tokens", 64))
+            acc.update(ref_outputs=outs, degenerate=degen, degenerate_reason=why)
+            if degen:
+                ao.update(status="degenerate_output", failure_hint=why)
+                ao["accuracy"] = dict(acc, api=client.api)
+                return
+        for qs in plan.get("sets", []):
+            rows = accuracy.load_jsonl(os.path.join(self.code_dir, qs["file"]), qs["n"])
+            acc["sets"][qs["name"]] = accuracy.run_questions(
+                client, rows, name=qs["name"], concurrency=plan["concurrency"], max_tokens=plan["max_tokens"],
+                completions_path=os.path.join(self.out, f"accuracy-{label}-{qs['name']}.jsonl"))
+        acc["api"] = client.api
+        ao["accuracy"] = acc
+
+    def stop_server(self) -> None:
+        if self.server is not None:
+            self.server.stop()
+            self.server = None
+            if self.devices and self.spec.get("check_foreign", True):
+                wait_devices_clear(self.devices)
+
+    # -------------------------------------------------------------- main loop
+
+    def run(self) -> None:
+        try:
+            for gi, (pos, arm, idx) in enumerate(self.sequence()):
+                if self.arm_out(arm["label"])["status"] != "ok":
+                    continue  # the arm already failed; skip its remaining instances
+                self.run_instance(pos, arm, idx, gi)
+                if self.result["status"] == "infra_failed":
+                    break
+                self.save(complete=False)
+        except _Stop as e:
+            self.infra(f"driver stopped: {e}")
+        finally:
+            try:
+                self.stop_server()
+            finally:
+                # npus_end stays None: anode writes npus-end.json after we exit; the coordinator reads it.
+                self.save(complete=True)
+
+
+def main(argv: list[str] | None = None) -> int:
+    argv = sys.argv[1:] if argv is None else argv
+    if len(argv) != 1:
+        print("usage: python -m fermat_node.trial SPEC.json", file=sys.stderr)
+        return 2
+    code_dir = os.environ.get("ANODE_CODE_DIR", os.getcwd())
+    project_dir = os.environ.get("ANODE_PROJECT_DIR", code_dir)
+    with open(os.path.join(code_dir, argv[0]) if not os.path.isabs(argv[0]) else argv[0], encoding="utf-8") as f:
+        spec = json.load(f)
+    signal.signal(signal.SIGINT, _on_signal)
+    signal.signal(signal.SIGTERM, _on_signal)
+    driver = Driver(spec, project_dir, code_dir)
+    try:
+        driver.run()
+    except Exception:
+        traceback.print_exc()
+        return 1
+    print(f"fermat_node.trial: {spec['trial_id']} -> {driver.result['status']} ({driver.result_path})")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

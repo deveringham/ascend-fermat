@@ -1,0 +1,8 @@
+.anode/config.local
+# fermat
+/runs/
+/.fermat-outbox/
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/

@@ -1,0 +1,56 @@
+# .anode/config — how this project talks to the Ascend node.
+# Format: key = value, one per line, '#' starts a comment. Commit this file.
+# Per-user overrides go in .anode/config.local (git-ignored), and any key can be
+# overridden for one command with ANODE_<KEY>=... (e.g. ANODE_HOST=ascend2).
+# `anode config` prints the effective values and where each came from.
+
+project = ascend-fermat
+
+# ssh host or alias from ~/.ssh/config.
+host = ascend
+
+# Where the project lives on the node: relative to the node's $HOME, or absolute.
+# remote_dir = ascend-fermat
+
+# The NPUs this project may use. A budget, not a reservation: other users share
+# the node, so queue with --wait-npus rather than assuming they are free.
+npus = 0-3
+
+# What `anode pull` copies back by default (space-separated, relative paths),
+# and patterns it skips unless `anode pull -a` (e.g. raw profiler traces).
+# Session data (trial results) comes back from runs/; profiler traces stay in raw/.
+pull = runs
+pull_exclude = raw/
+
+# The sync's exclude list. Must exist: the sync uses --delete.
+# exclude_file = .anode/exclude
+
+# Node environment (empty value = skip). Defaults match the TU Berlin 910B3 node.
+# cann_env = /usr/local/Ascend/ascend-toolkit/set_env.sh
+# nnal_env = /usr/local/Ascend/nnal/atb/set_env.sh
+# stdcxx_dir = ~/opt/stdcxx
+# The venv whose vendor custom-operator packages (vLLM Ascend's _cann_ops_custom)
+# are put on ASCEND_CUSTOM_OPP_PATH: relative to remote_dir, or ~/... or absolute.
+# anode does not activate it. Empty value = skip.
+# Must equal node.trial_venv in fermat.toml (`fermat doctor` checks). Until
+# `fermat setup-venv` has built ~/fermat-trial-venv, the reference venv is used read-only.
+venv = ~/moe-reliability-ascend/.venv
+
+# Job bookkeeping on the node (logs, exit codes): relative to $HOME or absolute.
+# state_dir = .cache/anode/ascend-fermat
+# tmux sessions are named <session_prefix><name> so projects cannot collide.
+# session_prefix = ascend-fermat-
+
+# Queueing: poll interval (s), how long a freshly started job keeps other queued
+# jobs of yours from claiming the same NPUs (s), default wait limit (min).
+# poll_seconds = 60
+# claim_grace = 120
+# wait_timeout_min = 480
+
+# run --port picks a random free TCP port from this range.
+# port_range = 20000-29999
+# Devices recorded in every job's npus-start.json / npus-end.json (who else was
+# on the node while it ran).
+# observe_npus = 0-7
+# run --snapshot copies are deleted this many days after their job ended.
+# snapshot_keep_days = 7

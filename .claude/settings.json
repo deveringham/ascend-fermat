@@ -1,0 +1,31 @@
+{
+  "permissions": {
+    "defaultMode": "default",
+    "allow": [
+      "Bash(anode status:*)",
+      "Bash(anode logs:*)",
+      "Bash(anode wait:*)",
+      "Bash(anode npus:*)",
+      "Bash(anode pull:*)",
+      "Bash(anode config:*)",
+      "Bash(anode doctor:*)",
+      "Bash(anode help:*)",
+      "Bash(anode version:*)",
+      "Bash(tools/ascend-node/bin/anode status:*)",
+      "Bash(tools/ascend-node/bin/anode logs:*)",
+      "Bash(tools/ascend-node/bin/anode wait:*)",
+      "Bash(tools/ascend-node/bin/anode npus:*)",
+      "Bash(tools/ascend-node/bin/anode pull:*)",
+      "Bash(tools/ascend-node/bin/anode config:*)",
+      "Bash(tools/ascend-node/bin/anode doctor:*)",
+      "Bash(tools/ascend-node/bin/anode help:*)",
+      "Bash(tools/ascend-node/bin/anode version:*)",
+      "Bash(git status:*)",
+      "Bash(git diff:*)",
+      "Bash(git log:*)",
+      "Bash(git show:*)",
+      "Bash(git ls-files:*)",
+      "Bash(ls:*)"
+    ]
+  }
+}

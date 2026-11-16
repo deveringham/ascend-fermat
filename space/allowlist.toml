@@ -1,0 +1,193 @@
+# Reviewed search space (spec §10.2). Anything not listed here cannot be changed.
+#
+# Per entry:
+#   type      int | float | bool | enum | int_list | str
+#   min/max   bounds (int, float; for int_list: bounds of every element)
+#   max_len   int_list only
+#   values    enum only (strings for env vars)
+#   lossy_values  enum values allowed only under accuracy.policy = "lossy"
+#   lossy     the whole key is lossy (only under policy = "lossy")
+#   affects_devices  changes the number of NPUs the server needs
+#   check     how `fermat harvest` verifies that the key exists in the installed version:
+#             serve_option (vllm serve parser), vllm_env / vllm_ascend_env (env registries),
+#             compilation_config (CompilationConfig field), additional_config (key read in
+#             vllm_ascend/ascend_config.py), none (not visible in harvest; cite docs instead)
+#   status    exists: present in harvest of vllm 0.23.0 / vllm-ascend 0.23.0 (2026-11-16),
+#                     effect not yet measured on the node
+#             verified: exists AND exercised on the node in M1
+#             unverified: cannot be checked by harvest; documented elsewhere (see source)
+#   source    where the key is documented
+#   desc      one line shown to the planner
+#
+# Workload-defining keys are forbidden in code regardless of this file (§10.2).
+
+[meta]
+version = 1
+harvested_versions = { vllm = "0.23.0", vllm_ascend = "0.23.0", torch_npu = "2.10.0.post4", cann = "9.1.0" }
+
+# ------------------------------------------------------------------ server args
+
+[server_args."max-num-seqs"]
+type = "int"
+min = 8
+max = 512
+check = "serve_option"
+status = "exists"
+source = "vllm serve --help (SchedulerConfig.max_num_seqs)"
+desc = "Maximum number of sequences per scheduler iteration (decode batch size cap)."
+
+[server_args."max-num-batched-tokens"]
+type = "int"
+min = 1024
+max = 65536
+check = "serve_option"
+status = "exists"
+source = "vllm serve --help (SchedulerConfig.max_num_batched_tokens)"
+desc = "Token budget per scheduler iteration; bounds prefill chunk size."
+
+[server_args."gpu-memory-utilization"]
+type = "float"
+min = 0.80
+max = 0.95
+check = "serve_option"
+status = "exists"
+source = "vllm serve --help (CacheConfig.gpu_memory_utilization; default 0.92 in 0.23.0)"
+desc = "Fraction of NPU HBM vLLM may use (weights + activations + KV cache)."
+
+[server_args."enable-chunked-prefill"]
+type = "bool"
+check = "serve_option"
+status = "exists"
+source = "vllm serve --help (BooleanOptionalAction)"
+desc = "Split long prefills into chunks scheduled alongside decodes."
+
+[server_args."enforce-eager"]
+type = "bool"
+check = "serve_option"
+status = "exists"
+source = "vllm serve --help (BooleanOptionalAction; default False)"
+desc = "Disable graph capture (ACL graph) and run eagerly."
+
+[server_args."tensor-parallel-size"]
+type = "int"
+min = 1
+max = 4
+affects_devices = true
+check = "serve_option"
+status = "exists"
+source = "vllm serve --help (ParallelConfig.tensor_parallel_size)"
+desc = "Tensor parallel degree (NPUs per server). Throughput objective is per NPU."
+
+[server_args."enable-expert-parallel"]
+type = "bool"
+check = "serve_option"
+status = "exists"
+source = "vllm serve --help (ParallelConfig.enable_expert_parallel)"
+desc = "Shard MoE experts across the TP group instead of tensor-slicing them (needs tp > 1)."
+
+[server_args."async-scheduling"]
+type = "bool"
+check = "serve_option"
+status = "exists"
+source = "vllm serve --help (SchedulerConfig.async_scheduling)"
+desc = "Overlap CPU scheduling of step n+1 with NPU execution of step n."
+
+[server_args."enable-prefix-caching"]
+type = "bool"
+check = "serve_option"
+status = "exists"
+source = "vllm serve --help (CacheConfig.enable_prefix_caching)"
+desc = "Automatic prefix caching (the random-dataset workload shares no prefixes)."
+
+[server_args."block-size"]
+type = "enum"
+values = ["16", "32", "64", "128"]
+check = "serve_option"
+status = "exists"
+source = "vllm serve --help (CacheConfig.block_size); vllm-ascend commonly uses 128"
+desc = "KV cache block size in tokens."
+
+[server_args."kv-cache-dtype"]
+type = "enum"
+values = ["auto"]
+lossy_values = ["fp8", "int8_per_token_head"]
+check = "serve_option"
+status = "exists"
+source = "vllm serve --help (choices listed in harvest.json); quantised KV is lossy (§11.3)"
+desc = "KV cache dtype; non-auto values quantise the cache (lossy policy only)."
+
+# ------------------------------------------------------------------ compilation config
+
+[compilation_config.cudagraph_mode]
+type = "enum"
+values = ["NONE", "PIECEWISE", "FULL", "FULL_DECODE_ONLY", "FULL_AND_PIECEWISE"]
+check = "compilation_config"
+status = "exists"
+source = "vllm.config.CUDAGraphMode members in harvest; vllm-ascend graph-mode guide"
+desc = "Graph capture mode (ACL graph on Ascend)."
+
+[compilation_config.cudagraph_capture_sizes]
+type = "int_list"
+min = 1
+max = 512
+max_len = 64
+check = "compilation_config"
+status = "exists"
+source = "CompilationConfig.cudagraph_capture_sizes (list[int])"
+desc = "Batch sizes for which graphs are captured; each must be <= max-num-seqs."
+
+# ------------------------------------------------------------------ additional config (vllm-ascend)
+
+[additional_config.ascend_compilation_config.enable_npugraph_ex]
+type = "bool"
+check = "additional_config"
+status = "exists"
+source = "vllm_ascend/ascend_config.py AscendCompilationConfig (default True)"
+desc = "Optimise the Dynamo FX graph with the npugraph_ex backend."
+
+[additional_config.ascend_compilation_config.enable_static_kernel]
+type = "bool"
+check = "additional_config"
+status = "exists"
+source = "vllm_ascend/ascend_config.py AscendCompilationConfig (default False; requires npugraph_ex)"
+desc = "Compile static-shape kernels per captured batch size (slower start-up)."
+
+[additional_config.multistream_overlap_shared_expert]
+type = "bool"
+check = "additional_config"
+status = "exists"
+source = "vllm_ascend/ascend_config.py (default False)"
+desc = "Run MoE shared experts on a separate stream, overlapping routed experts."
+
+[additional_config.enable_cpu_binding]
+type = "bool"
+check = "additional_config"
+status = "exists"
+source = "vllm_ascend/ascend_config.py (default True)"
+desc = "Bind worker threads to CPU cores near the NPU."
+
+# ------------------------------------------------------------------ environment
+
+[env.TASK_QUEUE_ENABLE]
+type = "enum"
+values = ["0", "1", "2"]
+check = "none"
+status = "unverified"
+source = "torch_npu environment variables documentation (task queue / operator dispatch pipelining)"
+desc = "torch_npu operator dispatch queue: 0 off, 1 on, 2 on with level-2 optimisation."
+
+[env.PYTORCH_NPU_ALLOC_CONF]
+type = "enum"
+values = ["expandable_segments:True", "expandable_segments:False"]
+check = "none"
+status = "unverified"
+source = "torch_npu caching allocator documentation"
+desc = "NPU caching allocator configuration."
+
+[env.VLLM_ASCEND_ENABLE_NZ]
+type = "enum"
+values = ["0", "1", "2"]
+check = "vllm_ascend_env"
+status = "exists"
+source = "vllm_ascend/envs.py (0 off, 1 quant-only (default), 2 also for BF16 weights)"
+desc = "Cast weights to the FRACTAL_NZ format."

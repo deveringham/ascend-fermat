@@ -1,0 +1,7 @@
+# GSM8K test split, github.com/openai/grade-school-math (MIT, see LICENSE.gsm8k)
+# source test.jsonl sha256 3730d312f6e3440559ace48831e51066acaca737f6eabec99bccb9e4b3c39d14
+# selection: random.Random(0).sample(range(1319), 1000): [:200] proxy, [200:] heldout
+# format: sha256  file   (checked by `fermat doctor` and tests)
+8372cb465155d4fc2de4b7e8b3e3da7de210219e2b303b0ecbc685f5fd769e03  proxy.jsonl
+019c10e4981ef549cffab6dc35065a3a95831174ff6a09098aa9beae10c961f1  heldout.jsonl
+613419ae38eb7a549d67323f0b375e51c93899cc4f76cc6ae23650270e558342  refprompts.jsonl

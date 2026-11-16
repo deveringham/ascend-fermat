@@ -1,0 +1,146 @@
+#!/usr/bin/env python3
+"""Fake `vllm` for tests (spec §17.3). Needs `src` on PYTHONPATH for the synthetic surface.
+
+  vllm serve PATH --port P ... : stdlib HTTP server with /health, /v1/models,
+                                 /v1/chat/completions, /v1/completions, /fake/config
+  vllm bench serve ...         : writes a vLLM-shaped result JSON from the surface
+
+Env: FAKE_VLLM_STARTUP (s, default 0.3), FAKE_VLLM_CV (bench noise, default 0.01),
+     FAKE_VLLM_DATA (dir with proxy/heldout jsonl; default <cwd>/data/gsm8k),
+     FAKE_VLLM_NO_CHAT=1 (chat endpoint returns 400 like a base model).
+"""
+
+import json
+import os
+import random
+import sys
+import time
+import urllib.request
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+from fermat.executor import surface
+
+
+def opt(argv, name, default=None):
+    if name in argv:
+        i = argv.index(name)
+        if i + 1 < len(argv):
+            return argv[i + 1]
+    return default
+
+
+def load_answers():
+    d = os.environ.get("FAKE_VLLM_DATA", os.path.join(os.getcwd(), "data", "gsm8k"))
+    out = {}
+    for name in ("proxy.jsonl", "heldout.jsonl"):
+        p = os.path.join(d, name)
+        if os.path.exists(p):
+            for line in open(p, encoding="utf-8"):
+                r = json.loads(line)
+                out[r["question"]] = (r["id"], r["answer"])
+    return out
+
+
+def serve(argv):
+    port = int(opt(argv, "--port", "8000"))
+    name = opt(argv, "--served-model-name", "model")
+    cfg = surface.cfg_from_argv(argv[1:], dict(os.environ))
+    print(f"INFO fake vllm serve: config {json.dumps(cfg)}", flush=True)
+    bad = surface.failure(cfg)
+    time.sleep(float(os.environ.get("FAKE_VLLM_STARTUP", "0.3")))
+    if bad:
+        print(bad[1], flush=True)
+        sys.exit(1)
+    answers = load_answers()
+    seed = int(opt(argv, "--seed", "0"))
+
+    def reply(prompt):
+        for q, (qid, ans) in answers.items():
+            if prompt.startswith(q):
+                a = float(ans)
+                if not surface.answer_correct(cfg, qid, seed):
+                    a += 1
+                return f"Thinking step by step.\n#### {a:g}"
+        words = prompt.split()
+        return "Sure: " + " ".join(reversed(words[:8]))
+
+    class H(BaseHTTPRequestHandler):
+        def log_message(self, *a):
+            pass
+
+        def _send(self, code, doc):
+            body = json.dumps(doc).encode()
+            self.send_response(code)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def do_GET(self):
+            if self.path == "/health":
+                self._send(200, {})
+            elif self.path == "/v1/models":
+                self._send(200, {"data": [{"id": name}]})
+            elif self.path == "/fake/config":
+                self._send(200, cfg)
+            else:
+                self._send(404, {})
+
+        def do_POST(self):
+            n = int(self.headers.get("Content-Length", "0"))
+            body = json.loads(self.rfile.read(n) or b"{}")
+            if self.path == "/v1/chat/completions":
+                if os.environ.get("FAKE_VLLM_NO_CHAT") == "1":
+                    self._send(400, {"error": "no chat template"})
+                    return
+                text = reply(body["messages"][-1]["content"])
+                ch = {"message": {"role": "assistant", "content": text}}
+                if body.get("logprobs"):
+                    ch["logprobs"] = {"content": [{"token": t} for t in text.split()]}
+                self._send(200, {"choices": [ch]})
+            elif self.path == "/v1/completions":
+                text = reply(body["prompt"])
+                ch = {"text": text}
+                if body.get("logprobs"):
+                    ch["logprobs"] = {"tokens": text.split()}
+                self._send(200, {"choices": [ch]})
+            else:
+                self._send(404, {})
+
+    srv = ThreadingHTTPServer(("127.0.0.1", port), H)
+    print(f"INFO fake vllm listening on {port}", flush=True)
+    try:
+        srv.serve_forever()
+    except KeyboardInterrupt:
+        pass
+
+
+def bench(argv):
+    base = opt(argv, "--base-url")
+    with urllib.request.urlopen(base + "/fake/config", timeout=10) as r:
+        cfg = json.loads(r.read())
+    cv = float(os.environ.get("FAKE_VLLM_CV", "0.01"))
+    m = surface.bench_metrics(cfg, concurrency=int(opt(argv, "--max-concurrency", "32")),
+                              num_prompts=int(opt(argv, "--num-prompts", "100")),
+                              isl=int(opt(argv, "--random-input-len", "1024")),
+                              osl=int(opt(argv, "--random-output-len", "128")),
+                              noise=random.lognormvariate(0, cv))
+    out = os.path.join(opt(argv, "--result-dir", "."), opt(argv, "--result-filename", "bench.json"))
+    with open(out, "w") as f:
+        json.dump(m, f)
+    print(f"fake bench: output_throughput {m['output_throughput']:.1f}")
+
+
+def main():
+    a = sys.argv[1:]
+    if a[:1] == ["serve"]:
+        serve(a[1:])
+    elif a[:2] == ["bench", "serve"]:
+        bench(a[2:])
+    else:
+        print("fake vllm: unsupported", a, file=sys.stderr)
+        sys.exit(2)
+
+
+if __name__ == "__main__":
+    main()
