@@ -1,0 +1,194 @@
+"""Synthetic-node scenario tests (spec §17.2). Whole sessions in seconds on FakeExecutor."""
+
+import json
+
+import pytest
+
+from conftest import make_cfg, open_synthetic
+from fermat.executor.fake import FakeExecutor
+from fermat.state import SessionStore
+
+
+def _summary(c):
+    st = c.state
+    cands = {r.change.id: (r.decision, r.failure_class, r.stage, r.change.delta().model_dump_json())
+             for r in c.store.candidates()}
+    return {"incumbent": st.incumbent, "chain": st.incumbent_chain, "cycle": st.cycle, "stop": st.stop_reason,
+            "cands": cands, "final_gain": (st.final or {}).get("gain")}
+
+
+def test_random_session_finds_planted_region(workdir, harvest):
+    cfg = make_cfg(budget={"max_cycles": 8, "npu_hours": 20.0, "plateau_cycles": 8, "candidates_per_cycle": 3})
+    c, _ = open_synthetic(cfg, workdir, harvest, seed=1)
+    st = c.run()
+    assert st.done and st.stop_reason in ("max_cycles", "budget_npu_hours")
+    assert st.incumbent is not None, "random search should keep at least one planted improvement"
+    eff = c.store.load_candidate(st.incumbent).effective
+    planted = (eff.env.get("TASK_QUEUE_ENABLE") == "2" or eff.server_args.get("async-scheduling") is True
+               or eff.compilation_config.get("cudagraph_mode") in ("FULL_DECODE_ONLY", "FULL")
+               or eff.server_args.get("max-num-seqs", 256) <= 192)
+    assert planted, eff
+    assert st.final["gain"] > 0.03
+    assert (c.store.root / "report.md").exists()
+
+
+def test_fake_llm_two_cycles_keep_and_reject(workdir, harvest):
+    cfg = make_cfg(proposer={"kind": "llm"}, budget={"max_cycles": 3, "npu_hours": 20.0, "plateau_cycles": 5})
+    script = {"planner": [
+        {"analysis": "a", "stop_suggestion": None, "candidates": [
+            {"title": "task queue 2", "hypothesis": "h", "predicted_gain_pct": 5, "risk": "low",
+             "changes": [{"key": "env.TASK_QUEUE_ENABLE", "value_json": "\"2\""}]},
+            {"title": "eager", "hypothesis": "h", "predicted_gain_pct": -5, "risk": "low",
+             "changes": [{"key": "server_args.enforce-eager", "value_json": "true"}]}]},
+        {"analysis": "b", "stop_suggestion": None, "candidates": [
+            {"title": "async", "hypothesis": "h", "predicted_gain_pct": 4, "risk": "low",
+             "changes": [{"key": "server_args.async-scheduling", "value_json": "true"}]},
+            {"title": "bad key", "hypothesis": "h", "predicted_gain_pct": 1, "risk": "low",
+             "changes": [{"key": "server_args.port", "value_json": "1"}]}]},
+        {"analysis": "c", "stop_suggestion": None, "candidates": [
+            {"title": "nz2", "hypothesis": "h", "predicted_gain_pct": 1, "risk": "low",
+             "changes": [{"key": "env.VLLM_ASCEND_ENABLE_NZ", "value_json": "\"2\""}]}]}]}
+    sp = workdir / "script.json"
+    sp.write_text(json.dumps(script))
+    cfg.llm.fake_script = str(sp)
+    c, _ = open_synthetic(cfg, workdir, harvest, seed=2, cv=0.005)
+    st = c.run()
+    assert st.cycle >= 2
+    decisions = {r.change.title: r for r in c.store.candidates()}
+    assert decisions["task queue 2"].decision == "keep"
+    assert decisions["eager"].decision in ("reject", None)  # screened far below control: never confirmed
+    assert decisions["bad key"].stage == "rejected_gate"
+    assert "forbidden" in " ".join(decisions["bad key"].gate_reasons)
+    assert decisions["async"].change.parent == decisions["task queue 2"].change.id
+    assert decisions["nz2"].failure_class == "accuracy_failed" and decisions["nz2"].decision == "reject"
+    llm_files = sorted(p.name for p in (c.store.root / "llm").iterdir())
+    assert any("planner" in f for f in llm_files) and any("critic" in f for f in llm_files)
+    assert any("analyst" in f for f in llm_files)
+    assert all(r.lesson for r in c.store.candidates() if r.decision)
+
+
+def test_infra_failures_retried_and_never_learned(workdir, harvest):
+    cfg = make_cfg(budget={"max_cycles": 3, "npu_hours": 20.0, "plateau_cycles": 5})
+    c, ex = open_synthetic(cfg, workdir, harvest, seed=3, infra_rate=0.25)
+    st = c.run()
+    trials = c.store.trials()
+    assert any(t.infra_attempts for t in trials), "expected some resubmissions at a 25% infra rate"
+    retried_names = [n for n in ex.submissions if "-r1" in n or "-r2" in n]
+    assert retried_names
+    for r in c.store.candidates():
+        if r.failure_class == "infra_failed":
+            assert r.lesson is None and r.decision is None
+    kb = [json.loads(line) for line in (workdir / "kb.jsonl").read_text().splitlines()] \
+        if (workdir / "kb.jsonl").exists() else []
+    assert all(k["failure_class"] != "infra_failed" for k in kb)
+    assert st.done
+
+
+def test_accuracy_breaking_change_rejected(workdir, harvest):
+    cfg = make_cfg(proposer={"kind": "llm"}, budget={"max_cycles": 1, "npu_hours": 20.0})
+    script = {"planner": [{"analysis": "", "stop_suggestion": None, "candidates": [
+        {"title": "nz", "hypothesis": "h", "predicted_gain_pct": 3, "risk": "low",
+         "changes": [{"key": "env.VLLM_ASCEND_ENABLE_NZ", "value_json": "\"2\""}]}]}]}
+    (workdir / "s.json").write_text(json.dumps(script))
+    cfg.llm.fake_script = str(workdir / "s.json")
+    cfg.measure.screen_advance_threshold = -1.0  # make sure it reaches confirmation
+    c, _ = open_synthetic(cfg, workdir, harvest, seed=4)
+    c.run()
+    r = c.store.load_candidate("c0001")
+    assert r.failure_class == "accuracy_failed" and r.decision == "reject"
+    assert r.accuracy_detail["b"] > r.accuracy_detail["c"]
+
+
+def test_budget_exhaustion_goes_to_finalize(workdir, harvest):
+    cfg = make_cfg(budget={"max_cycles": 50, "npu_hours": 2.5, "plateau_cycles": 50})
+    c, _ = open_synthetic(cfg, workdir, harvest, seed=5)
+    st = c.run()
+    assert st.stop_reason == "budget_npu_hours"
+    phases = [e["phase"] for e in c.store.events() if e["event"] == "phase"]
+    assert "REPORT" in phases and phases[-1] == "DONE"
+    if st.incumbent:
+        assert "FINALIZE" in phases and st.final.get("classification") == "ok"
+    # the final trial's cost was reserved: total stays within the budget (+ estimate slack)
+    assert st.budgets.npu_seconds <= 2.5 * 3600 * 1.15
+
+
+class Crash(Exception):
+    pass
+
+
+@pytest.mark.parametrize("point,nth", [("after_submit", 9), ("after_collect", 7), ("after_confirm", 1)])
+def test_kill_and_resume_matches_uninterrupted(tmp_path, harvest, point, nth):
+    import shutil
+
+    from conftest import ROOT
+
+    cfg = make_cfg(budget={"max_cycles": 3, "npu_hours": 20.0, "plateau_cycles": 5})
+
+    def fresh(d):
+        d.mkdir()
+        shutil.copytree(ROOT / "data", d / "data")
+        return d
+
+    a = fresh(tmp_path / "a")
+    ca, _ = open_synthetic(cfg, a, harvest, seed=7)
+    ca.run()
+    ref = _summary(ca)
+
+    b = fresh(tmp_path / "b")
+    count = {"n": 0}
+
+    def hook(p):
+        if p == point:
+            count["n"] += 1
+            if count["n"] == nth:
+                raise Crash(p)
+
+    ex = FakeExecutor(code_root=b, data_root=b, seed=7, cv=0.01)
+    cb, _ = open_synthetic(cfg, b, harvest, executor=ex, crash_hook=hook)
+    with pytest.raises(Crash):
+        cb.run()
+    sid = cb.state.session_id
+    collected_before = {t.spec.trial_id for t in SessionStore(cb.store.root).trials() if t.phase == "collected"}
+    submissions_before = len(ex.submissions)
+    # "restart the coordinator": new process state, same node (executor) and disk
+    cr, _ = open_synthetic(cfg, b, harvest, executor=ex, session_id=sid)
+    cr.run()
+    assert _summary(cr) == ref
+    # finished trials were not re-run
+    resubmitted = ex.submissions[submissions_before:]
+    for tid in collected_before:
+        assert not any(n.endswith(f"-{tid}") for n in resubmitted), tid
+
+
+def test_user_stop_writes_report(workdir, harvest):
+    cfg = make_cfg(budget={"max_cycles": 5, "npu_hours": 20.0})
+    holder = {}
+
+    def hook(p):
+        if p == "after_submit" and holder["c"].state.cycle == 2:
+            holder["c"].store.request_stop()
+
+    c, ex = open_synthetic(cfg, workdir, harvest, seed=8, crash_hook=hook)
+    holder["c"] = c
+    st = c.run()
+    assert st.stop_reason == "user" and st.done
+    assert (c.store.root / "report.md").exists()
+    assert any(j["state"] == "stopped" for j in ex.jobs.values())
+
+
+def test_tpe_session_runs(workdir, harvest):
+    cfg = make_cfg(proposer={"kind": "tpe"}, budget={"max_cycles": 3, "npu_hours": 20.0, "plateau_cycles": 5})
+    c, _ = open_synthetic(cfg, workdir, harvest, seed=9)
+    st = c.run()
+    assert st.done and st.cycle == 3
+    assert len(c.store.candidates()) >= 6
+
+
+def test_baseline_failure_stops(workdir, harvest, monkeypatch):
+    from fermat.executor import surface
+
+    monkeypatch.setattr(surface, "failure", lambda cfg: ("server_failed", "boom"))
+    cfg = make_cfg()
+    c, _ = open_synthetic(cfg, workdir, harvest)
+    st = c.run()
+    assert st.stop_reason == "baseline_failed" and st.done

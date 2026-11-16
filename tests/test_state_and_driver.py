@@ -1,0 +1,168 @@
+"""State store, resume reconciliation with a scripted executor, and the node trial driver with fake vLLM."""
+
+import json
+import os
+import socket
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+from conftest import ROOT, make_cfg, open_synthetic
+from fermat import trials as T
+from fermat.executor.base import JobStatus
+from fermat.executor.fake import FakeExecutor
+from fermat.models import ConfigDelta, EffectiveConfig, TrialRecord
+from fermat.space.allowlist import materialize
+from fermat.state import SessionState, SessionStore, atomic_write
+
+
+def test_atomic_write_leaves_no_partial(tmp_path, monkeypatch):
+    p = tmp_path / "state.json"
+    atomic_write(p, "old")
+    real_replace = os.replace
+
+    def boom(a, b):
+        raise OSError("crash during rename")
+
+    monkeypatch.setattr(os, "replace", boom)
+    with pytest.raises(OSError):
+        atomic_write(p, "new")
+    monkeypatch.setattr(os, "replace", real_replace)
+    assert p.read_text() == "old"
+
+
+def test_stop_marker_survives_state_writes(tmp_path):
+    store = SessionStore(tmp_path / "s")
+    st = SessionState(session_id="s", name="s")
+    store.create(st, "x", "h")
+    store.request_stop()
+    store.save_state(st)  # the running coordinator rewrites state.json
+    assert store.load_state().stop_requested
+
+
+class ScriptedExecutor(FakeExecutor):
+    """FakeExecutor whose job outcomes can be overridden per job name."""
+
+    def __init__(self, *a, outcomes=None, **kw):
+        super().__init__(*a, **kw)
+        self.outcomes = outcomes or {}
+
+    def status(self, h):
+        st = super().status(h)
+        o = self.outcomes.get(h.name)
+        if st is not None and o and st.finished:
+            return JobStatus(state=o, exit=None, started=st.started, ended=st.ended, npus=st.npus)
+        return st
+
+
+@pytest.mark.parametrize("state", ["lost", "stopped", "timeout"])
+def test_reconcile_lost_or_stopped_is_infra_and_resubmitted(workdir, harvest, state):
+    cfg = make_cfg(budget={"max_cycles": 1, "npu_hours": 20.0})
+    ex = ScriptedExecutor(code_root=workdir, data_root=workdir, seed=1)
+    c, _ = open_synthetic(cfg, workdir, harvest, executor=ex)
+    sid = c.state.session_id
+    ex.outcomes[f"{sid}-t0001"] = state  # the baseline's first attempt
+    st = c.run()
+    rec = c.store.load_trial("t0001")
+    assert rec.infra_attempts == 1 and rec.spec.attempt == 1 and rec.classification == "ok"
+    assert f"{sid}-t0001-r1" in ex.submissions
+    assert st.stock is not None
+
+
+def test_reconcile_adopts_job_submitted_before_crash(workdir, harvest):
+    """Crash between `anode run` and recording it: resume adopts the running job instead of resubmitting."""
+    cfg = make_cfg(budget={"max_cycles": 1, "npu_hours": 20.0})
+    ex = FakeExecutor(code_root=workdir, data_root=workdir, seed=1)
+    c, _ = open_synthetic(cfg, workdir, harvest, executor=ex)
+    c.p_init()
+    c.p_harvest()
+    c.state.stock_trial = c.new_tid()
+    spec = T.baseline_spec(cfg, c.state.session_id, c.state.stock_trial, EffectiveConfig())
+    rec = TrialRecord(spec=spec, job_name=f"{c.state.session_id}-t0001", phase="submitting")
+    (workdir / ".fermat-outbox").mkdir(exist_ok=True)
+    (workdir / ".fermat-outbox" / "t0001-a0.json").write_text(spec.model_dump_json())
+    from fermat.executor.base import JobRequest
+
+    ex.submit(JobRequest(name=rec.job_name, argv=["py", ".fermat-outbox/t0001-a0.json"], npus_any=1))
+    c.store.save_trial(rec)
+    c.save()
+    n = len(ex.submissions)
+    c.run()
+    assert ex.submissions[n:].count(rec.job_name) == 0  # adopted, not resubmitted
+    assert c.store.load_trial("t0001").phase == "collected"
+
+
+def test_fake_executor_queues_on_devices(workdir, harvest):
+    cfg = make_cfg()
+    ex = FakeExecutor(code_root=workdir, data_root=workdir, devices=[0, 1])
+    (workdir / ".fermat-outbox").mkdir()
+    from fermat.executor.base import JobHandle, JobRequest
+
+    for i in range(3):
+        s = T.screen_spec(cfg, "s", f"t{i}", "stock", EffectiveConfig())
+        (workdir / f".fermat-outbox/t{i}.json").write_text(s.model_dump_json())
+        ex.submit(JobRequest(name=f"j{i}", argv=["py", f".fermat-outbox/t{i}.json"], npus_any=1))
+    states = [ex.status(JobHandle(name=f"j{i}")).state for i in range(3)]
+    assert states.count("running") == 2 and states.count("waiting") == 1
+    ex.sleep(10_000)
+    assert all(ex.status(JobHandle(name=f"j{i}")).state == "done" for i in range(3))
+
+
+# ------------------------------------------------------------------ trial driver with fake vLLM
+
+
+def _free_port() -> int:
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+def _run_driver(tmp_path: Path, spec, env_extra=None) -> dict:
+    spec.output_dir = "out/" + spec.trial_id
+    spec.check_foreign = False
+    spec.startup_timeout_s = 30
+    (tmp_path / "data").exists() or __import__("shutil").copytree(ROOT / "data", tmp_path / "data")
+    sp = tmp_path / "spec.json"
+    sp.write_text(spec.model_dump_json())
+    env = dict(os.environ, PATH=f"{ROOT / 'tests' / 'fake_vllm'}:{os.environ['PATH']}",
+               PYTHONPATH=str(ROOT / "src"), ANODE_PORT=str(_free_port()), ANODE_CODE_DIR=str(tmp_path),
+               ANODE_PROJECT_DIR=str(tmp_path), FAKE_VLLM_STARTUP="0.2", FAKE_VLLM_DATA=str(tmp_path / "data" / "gsm8k"))
+    env.pop("ANODE_NPUS", None)
+    env.update(env_extra or {})
+    p = subprocess.run([sys.executable, "-m", "fermat_node.trial", str(sp)], env=env, cwd=tmp_path,
+                       capture_output=True, text=True, timeout=180)
+    assert p.returncode == 0, p.stderr[-2000:]
+    return json.loads((tmp_path / spec.output_dir / "result.json").read_text())
+
+
+def test_driver_confirm_abba_with_accuracy(tmp_path):
+    cfg = make_cfg(accuracy={"proxy_size": 20}, workload={"num_prompts": 20, "warmup_prompts": 2})
+    cand = materialize(ConfigDelta(env={"TASK_QUEUE_ENABLE": "2"}))
+    spec = T.confirm_spec(cfg, "s", "t0001", "stock", EffectiveConfig(), "c0001", cand)
+    r = _run_driver(tmp_path, spec)
+    assert r["status"] == "ok" and r["complete"]
+    assert [b["position"] for b in r["benches"]] == [0, 0, 1, 1, 2, 2, 3, 3]
+    assert [b["arm"] for b in r["benches"][::2]] == ["stock", "c0001", "c0001", "stock"]
+    acc = r["arms"][1]["accuracy"]
+    assert acc["sets"]["proxy"]["n"] == 20 and not acc["degenerate"] and acc["api"] == "chat"
+    assert r["arms"][0]["accuracy"] is None
+
+
+def test_driver_completions_fallback_for_base_models(tmp_path):
+    cfg = make_cfg(accuracy={"proxy_size": 10}, workload={"num_prompts": 10, "warmup_prompts": 2})
+    spec = T.manual_spec(cfg, "s", "t0002", "screen", "stock", EffectiveConfig(), with_accuracy=True)
+    r = _run_driver(tmp_path, spec, {"FAKE_VLLM_NO_CHAT": "1"})
+    assert r["arms"][0]["accuracy"]["api"] == "completions"
+    assert r["arms"][0]["accuracy"]["sets"]["proxy"]["accuracy"] > 30  # fake answers ~60% correctly
+
+
+def test_driver_server_failure_recorded(tmp_path):
+    cfg = make_cfg(workload={"num_prompts": 10, "warmup_prompts": 2})
+    bad = materialize(ConfigDelta(server_args={"gpu-memory-utilization": 0.95, "max-num-seqs": 512}))
+    spec = T.screen_spec(cfg, "s", "t0003", "c0009", bad)
+    r = _run_driver(tmp_path, spec)
+    a = r["arms"][0]
+    assert r["status"] == "partial" and a["status"] == "server_failed"
+    assert "out of memory" in a["log_excerpt"] and a["failure_hint"] == "crash"

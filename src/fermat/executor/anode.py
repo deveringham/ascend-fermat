@@ -113,13 +113,13 @@ class AnodeExecutor:
             return None
         return p.stdout if p.returncode == 0 else None
 
-    def _host(self) -> str:
+    def config(self) -> dict[str, str]:
+        """Effective anode config (`anode config`: 'key = value   # source' lines)."""
         p = self._call(["config"], ok_codes=(0,))
-        for line in p.stdout.splitlines():
-            parts = line.split()
-            if len(parts) >= 2 and parts[0] == "host":
-                return parts[-1] if parts[1] == "=" else parts[1]
-        return "ascend"
+        return parse_anode_config(p.stdout)
+
+    def _host(self) -> str:
+        return self.config().get("host", "ascend")
 
     def log_tail(self, h: JobHandle, n: int = 200) -> str:
         p = self._call(["logs", h.name, "-n", str(n)], ok_codes=(0, 1))
@@ -148,3 +148,14 @@ class AnodeExecutor:
         if a is None:
             return 0.0
         return max(0.0, (b or time.time()) - a)
+
+
+def parse_anode_config(text: str) -> dict[str, str]:
+    out: dict[str, str] = {}
+    for line in text.splitlines():
+        if "=" not in line:
+            continue
+        key, _, rest = line.partition("=")
+        val = rest.split("  #", 1)[0].split(" # ", 1)[0].strip()
+        out[key.strip()] = val
+    return out

@@ -1,0 +1,826 @@
+"""Phase machine (spec §8). The coordinator measures; proposers propose.
+
+INIT → HARVEST → BASELINE → [PROFILE] → CYCLE* → FINALIZE → [SWEEP] → REPORT → DONE
+CYCLE = PLAN → REVIEW → GATE → SCREEN → CONFIRM → DECIDE → LEARN
+
+Every step persists its plan before acting, so a killed coordinator resumes
+where it stopped (`fermat resume`): pending trials are reconciled with anode,
+collected trials are never re-run, completed LLM calls are reused.
+"""
+
+from __future__ import annotations
+
+import json
+from collections.abc import Callable
+from pathlib import Path
+
+from . import trials as T
+from .config import Config
+from .executor.base import InfraError, JobHandle, JobRequest, JobStatus
+from .kb import KB
+from .measure import stats
+from .measure.decide import decide, slo_check
+from .models import (CandidateRecord, ChangeSet, EffectiveConfig, Measurement, SetOutcome, TrialRecord,
+                     TrialResult, TrialSpec)
+from .proposers.base import Proposal, ProposalContext
+from .proposers.llm import LLMBudgetExceeded, LLMProposer, LLMSession, analyst, template_lesson
+from .space import feasibility as feas
+from .space.allowlist import Allowlist, coerce_enum_types, gate, materialize
+from .state import CycleState, SessionState, SessionStore, effective_of, utcnow_iso
+
+MAX_INFRA_RETRIES = 2  # resubmissions per trial (§9.4)
+NODE_UNUSABLE_AFTER = 3  # consecutive infra failures
+
+
+class StopSession(Exception):
+    def __init__(self, reason: str, *, finalize: bool = True):
+        super().__init__(reason)
+        self.reason = reason
+        self.finalize = finalize
+
+
+class Coordinator:
+    def __init__(self, cfg: Config, *, store: SessionStore, state: SessionState, executor, allowlist: Allowlist,
+                 harvest: dict, proposer, llm_session: LLMSession | None = None, reference: str = "",
+                 kb: KB | None = None, trial_python: str | None = None, model_name: str = "",
+                 crash_hook: Callable[[str], None] | None = None, log: Callable[[str], None] = print):
+        self.cfg, self.store, self.state, self.ex = cfg, store, state, executor
+        self.allow, self.harvest, self.proposer = allowlist, harvest, proposer
+        self.llm, self.reference, self.kb = llm_session, reference, kb
+        self.python = trial_python or (cfg.node.trial_venv.rstrip("/") + "/bin/python")
+        self.model_name = model_name or Path(cfg.model.path.rstrip("/")).name
+        self.crash_hook = crash_hook or (lambda point: None)
+        self.log = log
+        self.metric = cfg.objective.primary
+        self.outbox = Path(getattr(executor, "code_root", Path(".")))
+        mf = (harvest.get("models") or {}).get(cfg.model.path) or {}
+        self.model_cfg = mf.get("config") or {}
+        self.weights_bytes = int(mf.get("safetensors_bytes") or 0)
+
+    # ================================================================ plumbing
+
+    def save(self) -> None:
+        self.store.save_state(self.state)
+
+    def event(self, _event: str, **data) -> None:
+        self.store.event(_event, **data)
+
+    def set_phase(self, phase: str) -> None:
+        self.event("phase", phase=phase, previous=self.state.phase)
+        self.state.phase = phase
+        self.save()
+
+    def new_tid(self) -> str:
+        tid = f"t{self.state.next_trial:04d}"
+        self.state.next_trial += 1
+        return tid
+
+    def new_cid(self) -> str:
+        cid = f"c{self.state.next_candidate:04d}"
+        self.state.next_candidate += 1
+        return cid
+
+    def wall_used(self) -> float:
+        return max(0.0, self.ex.now() - self.state.budgets.wall_start)
+
+    # ================================================================ budgets and stop conditions
+
+    def est(self, spec: TrialSpec) -> float:
+        e = self.state.est
+        return T.estimate_seconds(spec, startup_s=e.get("startup_s", 300.0), out_tok_s=e.get("out_tok_s"),
+                                  acc_s_per_q=e.get("acc_s_per_q", 1.0))
+
+    def final_reserve(self) -> float:
+        """NPU-seconds held back for FINALIZE (one final trial)."""
+        if self.state.final_trial or self.state.phase in ("FINALIZE", "SWEEP", "REPORT", "DONE"):
+            return 0.0
+        stock = EffectiveConfig()
+        spec = T.confirm_spec(self.cfg, "x", "t0", "stock", stock, "incumbent", stock, kind="final",
+                              acc_sets=("heldout",))
+        return self.est(spec) * spec.devices()
+
+    def budget_remaining(self) -> dict:
+        b, B = self.state.budgets, self.cfg.budget
+        return {"npu_hours": round(B.npu_hours - b.npu_seconds / 3600, 3),
+                "wall_hours": round(B.wall_hours - self.wall_used() / 3600, 3),
+                "llm_usd": round(B.llm_usd - b.llm_usd, 2),
+                "cycles": B.max_cycles - self.state.cycle}
+
+    def check_stop(self, *, before_plan: bool = False) -> None:
+        st, B = self.state, self.cfg.budget
+        if self.store.stop_marker() or st.stop_requested:
+            st.stop_requested = True
+            raise StopSession("user", finalize=False)
+        if st.consecutive_infra >= NODE_UNUSABLE_AFTER:
+            raise StopSession("node_unusable")
+        if st.budgets.npu_seconds + self.final_reserve() >= B.npu_hours * 3600:
+            raise StopSession("budget_npu_hours")
+        if self.wall_used() >= B.wall_hours * 3600:
+            raise StopSession("budget_wall_hours")
+        if st.budgets.llm_usd >= B.llm_usd and self.cfg.proposer.kind == "llm" and self.cfg.llm.provider != "fake":
+            raise StopSession("budget_llm_usd")
+        if before_plan:
+            if st.cycle >= B.max_cycles:
+                raise StopSession("max_cycles")
+            if st.cycles_without_keep >= B.plateau_cycles:
+                raise StopSession("plateau")
+
+    def check_trial_budget(self, specs: list[TrialSpec]) -> None:
+        """Predictive: do not start trials whose estimated NPU time exceeds what remains (§8)."""
+        need = sum(self.est(s) * s.devices() for s in specs)
+        left = self.cfg.budget.npu_hours * 3600 - self.state.budgets.npu_seconds - self.final_reserve()
+        if need > left:
+            raise StopSession("budget_npu_hours")
+
+    # ================================================================ running trials
+
+    def job_name(self, spec: TrialSpec) -> str:
+        n = f"{spec.session_id}-{spec.trial_id}"
+        return n if spec.attempt == 0 else f"{n}-r{spec.attempt}"
+
+    def _submit(self, rec: TrialRecord) -> None:
+        spec = rec.spec
+        rel = f".fermat-outbox/{spec.trial_id}-a{spec.attempt}.json"
+        path = self.outbox / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(spec.model_dump_json(indent=1))
+        name = self.job_name(spec)
+        est = self.est(spec)
+        rec.job_name, rec.phase = name, "submitting"
+        self.store.save_trial(rec)
+        wait_min = max(10, int((self.cfg.budget.wall_hours * 3600 - self.wall_used()) / 60))
+        req = JobRequest(name=name, argv=[self.python, "-m", "fermat_node.trial", rel],
+                         npus_any=spec.devices(), max_time_s=int(max(900, 2 * est)), port=True, snapshot=True,
+                         wait_timeout_min=min(wait_min, 1440))
+        try:
+            self.ex.submit(req)
+        except InfraError as e:
+            rec.phase, rec.note = "planned", f"submit failed (infra): {e}"
+            self.store.save_trial(rec)
+            raise
+        rec.phase, rec.submitted = "submitted", utcnow_iso(self.ex.now())
+        self.store.save_trial(rec)
+        self.event("trial_submitted", trial=spec.trial_id, job=name, trial_kind=spec.kind, attempt=spec.attempt,
+                   est_s=round(est))
+        self.crash_hook("after_submit")
+
+    def _reconcile_submitting(self, rec: TrialRecord) -> None:
+        """A crash during submit: adopt the job if anode has it, else submit again."""
+        st = self.ex.status(JobHandle(name=rec.job_name))
+        if st is None:
+            rec.phase = "planned"
+            self._submit(rec)
+        else:
+            rec.phase = "submitted"
+            self.store.save_trial(rec)
+
+    def _classify(self, rec: TrialRecord, st) -> tuple[str, TrialResult | None]:
+        spec = rec.spec
+        result = None
+        try:
+            p = self.ex.fetch(JobHandle(name=rec.job_name), spec.output_dir) / "result.json"
+            if p.exists():
+                result = TrialResult.model_validate_json(p.read_text())
+                if result.attempt != spec.attempt:
+                    result = None  # stale file from an earlier attempt
+        except (InfraError, ValueError, OSError) as e:
+            rec.note = f"fetch failed: {e}"
+            result = None
+        state = st.state
+        if state in ("lost", "stopped", "timeout", "unknown") or st.exit in (3, 75):
+            return "infra_failed", result
+        if state == "overtime":
+            started = result is not None and any(a.startup_s for a in result.arms)
+            return ("overtime" if started else "infra_failed"), result
+        if result is None:
+            return "infra_failed", None  # driver crashed or wrote nothing: never the candidate's fault
+        if result.status == "infra_failed":
+            return "infra_failed", result
+        if spec.kind in ("confirm", "final") and result.arms and result.arms[0].status != "ok":
+            return "infra_failed", result  # the reference arm worked before: not the candidate's fault
+        if state == "failed" and not result.complete:
+            return "infra_failed", result
+        bad = [a for a in result.arms if a.status != "ok"]
+        return (bad[0].status if bad else "ok"), result
+
+    def _collect(self, rec: TrialRecord, st) -> bool:
+        """Collect a finished job. Return True if final (False = resubmitted after infra failure)."""
+        spec = rec.spec
+        devices = len(st.npus) or spec.devices()
+        npu_s = self.ex.running_seconds(st) * devices
+        rec.npu_seconds += npu_s
+        self.state.budgets.npu_seconds += npu_s
+        cls, result = self._classify(rec, st)
+        rec.anode_state, rec.anode_exit, rec.finished = st.state, st.exit, utcnow_iso(self.ex.now())
+        rec.result, rec.classification = result, cls
+        outbox = self.outbox / f".fermat-outbox/{spec.trial_id}-a{spec.attempt}.json"
+        outbox.unlink(missing_ok=True)
+        self.event("trial_finished", trial=spec.trial_id, job=rec.job_name, state=st.state, exit=st.exit,
+                   classification=cls, npu_s=round(npu_s), foreign=bool(result and result.foreign_processes_seen))
+        if cls == "infra_failed":
+            self.state.consecutive_infra += 1
+            if rec.infra_attempts < MAX_INFRA_RETRIES and self.state.consecutive_infra < NODE_UNUSABLE_AFTER:
+                rec.infra_attempts += 1
+                rec.spec = spec.model_copy(update={"attempt": spec.attempt + 1})
+                rec.phase, rec.result, rec.classification = "planned", None, None
+                self.store.save_trial(rec)
+                self.save()
+                self.event("trial_retry", trial=spec.trial_id, attempt=rec.spec.attempt)
+                return False
+        else:
+            self.state.consecutive_infra = 0
+            if result:
+                self._learn_estimates(spec, result)
+        rec.phase = "collected"
+        self.store.save_trial(rec)
+        if spec.trial_id in self.state.pending_trials:
+            self.state.pending_trials.remove(spec.trial_id)
+        self.save()
+        self.crash_hook("after_collect")
+        return True
+
+    def _learn_estimates(self, spec: TrialSpec, r: TrialResult) -> None:
+        e = self.state.est
+        starts = [s for a in r.arms for s in a.startup_s if a.status == "ok"]
+        if starts:
+            e["startup_s"] = round(0.5 * e.get("startup_s", starts[0]) + 0.5 * (sum(starts) / len(starts)), 1)
+        rates = [b.output_throughput for b in r.benches if b.concurrency == spec.workload.concurrency]
+        if rates:
+            e["out_tok_s"] = round(min(rates), 1)  # conservative
+        for a in r.arms:
+            if a.accuracy:
+                for so in a.accuracy.sets.values():
+                    if so.n:
+                        e["acc_s_per_q"] = round(so.duration_s * spec.accuracy.concurrency / so.n / 16, 3) \
+                            if spec.accuracy else e.get("acc_s_per_q", 1.0)
+
+    def run_trials(self, specs: list[TrialSpec]) -> dict[str, TrialRecord]:
+        """Submit (or resume) a set of trials and wait for all of them."""
+        recs: dict[str, TrialRecord] = {}
+        fresh: list[TrialSpec] = []
+        for s in specs:
+            rec = self.store.load_trial(s.trial_id)
+            if rec is None:
+                rec = TrialRecord(spec=s)
+                self.store.save_trial(rec)
+                fresh.append(s)
+            recs[s.trial_id] = rec
+            if rec.phase != "collected" and s.trial_id not in self.state.pending_trials:
+                self.state.pending_trials.append(s.trial_id)
+        self.save()
+        if fresh:
+            self.check_trial_budget(fresh)
+        while True:
+            open_ = [r for r in recs.values() if r.phase != "collected"]
+            if not open_:
+                return recs
+            if self.store.stop_marker():
+                for r in open_:
+                    if r.phase == "submitted" and r.job_name:
+                        self.ex.stop(JobHandle(name=r.job_name))
+                    r.note = "stopped by user"
+                    self.store.save_trial(r)
+                self.state.stop_requested = True
+                raise StopSession("user", finalize=False)
+            for r in open_:
+                if r.phase == "planned":
+                    try:
+                        self._submit(r)
+                    except InfraError:
+                        self.state.consecutive_infra += 1
+                        if self.state.consecutive_infra >= NODE_UNUSABLE_AFTER:
+                            raise StopSession("node_unusable")
+                elif r.phase == "submitting":
+                    self._reconcile_submitting(r)
+            self.ex.sleep(self.cfg.node.poll_seconds)
+            for r in [x for x in recs.values() if x.phase == "submitted"]:
+                try:
+                    st = self.ex.status(JobHandle(name=r.job_name))
+                except InfraError as e:
+                    self.event("status_failed", trial=r.spec.trial_id, error=str(e))
+                    continue
+                if st is None:  # anode does not know the job: lost
+                    st = JobStatus(state="lost")
+                if st.finished:
+                    self._collect(r, st)
+            if self.state.consecutive_infra >= NODE_UNUSABLE_AFTER:
+                for r in [x for x in recs.values() if x.phase == "submitted" and x.job_name]:
+                    self.ex.stop(JobHandle(name=r.job_name))
+                raise StopSession("node_unusable")
+            self.state.budgets.wall_seconds = self.wall_used()
+
+    # ================================================================ measurements
+
+    def measure(self, rec: TrialRecord, label: str) -> Measurement | None:
+        if rec.result is None:
+            return None
+        arm = next((a for a in rec.spec.arms if a.label == label), None)
+        if arm is None:
+            return None
+        return stats.measure(rec.result.benches, label, self.metric, arm.server.devices)
+
+    def stock_sets(self) -> dict[str, SetOutcome]:
+        rec = self.store.load_trial(self.state.stock_trial) if self.state.stock_trial else None
+        if rec is None or rec.result is None:
+            return {}
+        a = rec.result.arm("stock")
+        return dict(a.accuracy.sets) if a and a.accuracy else {}
+
+    # ================================================================ phases
+
+    def run(self) -> SessionState:
+        handlers = {"INIT": self.p_init, "HARVEST": self.p_harvest, "BASELINE": self.p_baseline,
+                    "PROFILE": self.p_profile, "CYCLE": self.p_cycle, "FINALIZE": self.p_finalize,
+                    "SWEEP": self.p_sweep, "REPORT": self.p_report}
+        while self.state.phase != "DONE":
+            try:
+                handlers[self.state.phase]()
+            except StopSession as s:
+                self.on_stop(s)
+            except LLMBudgetExceeded:
+                self.on_stop(StopSession("budget_llm_usd"))
+        return self.state
+
+    def on_stop(self, s: StopSession) -> None:
+        st = self.state
+        if st.stop_reason is None:
+            st.stop_reason = s.reason
+        self.event("stop", reason=s.reason, phase=st.phase)
+        if st.phase in ("FINALIZE", "SWEEP", "REPORT"):
+            if st.phase == "FINALIZE" and s.reason == "user":
+                self.set_phase("REPORT")
+            elif st.phase == "FINALIZE":
+                # budget exhausted during FINALIZE itself (reserve was too small): report what we have
+                st.final = st.final or {"skipped": f"finalize stopped: {s.reason}"}
+                self.set_phase("REPORT")
+            else:
+                self.set_phase("REPORT")
+            return
+        if st.phase == "BASELINE" or st.stock is None:
+            self.set_phase("REPORT")
+            return
+        self.set_phase("FINALIZE" if s.finalize else "REPORT")
+
+    def p_init(self) -> None:
+        self.state.budgets.wall_start = self.state.budgets.wall_start or self.ex.now()
+        self.set_phase("HARVEST")
+
+    def p_harvest(self) -> None:
+        for w in self.allow.apply_harvest(self.harvest):
+            self.state.warnings.append(w)
+            self.log("warning: " + w)
+        (self.store.root / "harvest.json").write_text(json.dumps(self.harvest, indent=1))
+        self.set_phase("BASELINE")
+
+    def p_baseline(self) -> None:
+        st = self.state
+        if st.stock_trial is None:
+            st.stock_trial = self.new_tid()
+            self.save()
+        spec = T.baseline_spec(self.cfg, st.session_id, st.stock_trial, EffectiveConfig())
+        self.check_stop()
+        rec = self.run_trials([spec])[spec.trial_id]
+        arm = rec.result.arm("stock") if rec.result else None
+        if rec.classification != "ok" or arm is None or arm.status != "ok":
+            st.stop_reason = "baseline_failed"
+            self.event("baseline_failed", classification=rec.classification,
+                       hint=arm.failure_hint if arm else None)
+            self.log(f"baseline failed: {rec.classification}" + (f" ({arm.failure_hint})" if arm else ""))
+            self.set_phase("REPORT")
+            return
+        st.stock = self.measure(rec, "stock")
+        st.incumbent_measurement = st.stock
+        self.log(f"baseline: {st.stock.metric} {st.stock.mean:.1f} "
+                 f"(instances {[round(x, 1) for x in st.stock.instance_means]})")
+        self.set_phase("CYCLE")
+
+    def p_profile(self) -> None:  # milestone M4
+        self.set_phase("CYCLE")
+
+    def p_sweep(self) -> None:  # milestone M4
+        self.set_phase("REPORT")
+
+    # ---------------------------------------------------------------- cycle
+
+    def p_cycle(self) -> None:
+        st = self.state
+        if st.cycle_state is None:
+            self.check_stop(before_plan=True)
+            st.cycle += 1
+            st.cycle_state = CycleState(cycle=st.cycle)
+            self.save()
+            self.event("cycle_start", cycle=st.cycle)
+            self.log(f"cycle {st.cycle}")
+        cs = st.cycle_state
+        steps = {"PLAN": self.c_plan, "REVIEW": self.c_review, "GATE": self.c_gate, "SCREEN": self.c_screen,
+                 "CONFIRM": self.c_confirm, "DECIDE": self.c_decide, "LEARN": self.c_learn}
+        while st.cycle_state is not None:
+            steps[cs.step]()
+            cs = st.cycle_state
+
+    def next_step(self, step: str) -> None:
+        self.state.cycle_state.step = step
+        self.save()
+        self.event("cycle_step", cycle=self.state.cycle, step=step)
+
+    def context(self, vetoes: list[str] | None = None) -> ProposalContext:
+        st = self.state
+        inc = effective_of(self.store, st.incumbent)
+        hist = [r for r in self.store.candidates() if r.stage != "proposed"]
+        seen = {r.effective.digest() for r in self.store.candidates() if r.effective is not None}
+        seen.add(inc.digest())
+        seen.add(EffectiveConfig().digest())
+        kb_hits = []
+        if self.kb:
+            kb_hits = self.kb.query(model=self.model_name, family=self.cfg.model.family,
+                                    workload={"isl": self.cfg.workload.isl, "osl": self.cfg.workload.osl,
+                                              "concurrency": self.cfg.workload.concurrency, "tp": self.cfg.workload.tp},
+                                    versions=self.versions())
+        return ProposalContext(
+            cycle=st.cycle, seed=self.cfg.proposer.seed, incumbent_id=st.incumbent, incumbent=inc,
+            allowlist=self.allow, history=hist, seen_configs=seen, rejection_reasons=list(st.last_gate_rejections),
+            budget_remaining=self.budget_remaining(), feasibility=self.feasibility(inc).estimates,
+            kb_hits=kb_hits, lessons=list(st.lessons), vetoes=vetoes or [],
+            is_feasible=lambda e: (lambda f: (f.feasible, f.reasons))(self.feasibility(e)),
+            policy=self.cfg.accuracy.policy)
+
+    def versions(self) -> dict:
+        return dict((self.harvest.get("versions") or {}))
+
+    def feasibility(self, eff: EffectiveConfig) -> feas.Feasibility:
+        w = self.cfg.workload
+        return feas.check(eff, model_cfg=self.model_cfg, weights_bytes=self.weights_bytes, isl=w.isl, osl=w.osl,
+                          concurrency=w.concurrency, default_tp=w.tp, n_npus=len(self.cfg.node.npu_list))
+
+    def c_plan(self) -> None:
+        st, cs = self.state, self.state.cycle_state
+        vetoes = []
+        if cs.replanned:
+            vetoes = [f"{cid}: {(self.store.load_candidate(cid).critic or {}).get('reason')}" for cid in cs.candidates]
+        self.check_stop()
+        ctx = self.context(vetoes)
+        k = self.cfg.budget.candidates_per_cycle
+        proposals = self.proposer.propose(ctx, k)
+        parse_rej = getattr(self.proposer, "rejected_at_parse", [])
+        if parse_rej:
+            st.last_gate_rejections = [f"malformed candidate {x}" for x in parse_rej]
+        new_ids = []
+        for p in proposals[:k]:
+            cid = self.new_cid()
+            p.delta = coerce_enum_types(p.delta, self.allow)
+            ch = ChangeSet(id=cid, kind="config", parent=st.incumbent, title=p.title[:80],
+                           hypothesis=p.hypothesis[:600], predicted_gain_pct=p.predicted_gain_pct,
+                           risk=p.risk if p.risk in ("low", "medium", "high") else "medium",
+                           proposer=self.proposer.name, **p.delta.model_dump())
+            self.store.save_candidate(CandidateRecord(change=ch, cycle=st.cycle))
+            new_ids.append(cid)
+        cs.candidates += new_ids
+        self.event("planned", cycle=st.cycle, candidates=new_ids,
+                   analysis=getattr(self.proposer, "last_analysis", None))
+        if not new_ids:
+            if cs.replanned:  # the re-plan after an all-veto produced nothing usable
+                cs.approved = []
+                self.next_step("GATE")
+                return
+            st.cycle_state = None
+            st.cycles_without_keep += 1
+            self.save()
+            raise StopSession("proposer_exhausted")
+        self.next_step("REVIEW")
+
+    def c_review(self) -> None:
+        st, cs = self.state, self.state.cycle_state
+        reviewed = {cid for cid in cs.candidates if self.store.load_candidate(cid).critic is not None}
+        todo = [cid for cid in cs.candidates if cid not in reviewed]
+        if not (isinstance(self.proposer, LLMProposer) and self.cfg.llm.critic) or not todo:
+            cs.approved = [cid for cid in cs.candidates
+                           if (self.store.load_candidate(cid).critic or {}).get("verdict", "approve") == "approve"]
+            self.next_step("GATE")
+            return
+        ctx = self.context()
+        props = []
+        for cid in todo:
+            r = self.store.load_candidate(cid)
+            props.append((cid, Proposal(delta=r.change.delta(), title=r.change.title, hypothesis=r.change.hypothesis,
+                                        predicted_gain_pct=r.change.predicted_gain_pct, risk=r.change.risk)))
+        verdicts = self.proposer.review(ctx, props)
+        approved = []
+        for cid in todo:
+            r = self.store.load_candidate(cid)
+            r.critic = verdicts[cid]
+            if verdicts[cid]["verdict"] == "veto":
+                r.stage = "vetoed"
+            else:
+                approved.append(cid)
+            self.store.save_candidate(r)
+        self.event("reviewed", cycle=st.cycle, approved=approved, vetoed=[c for c in todo if c not in approved])
+        if not approved and not cs.replanned:
+            cs.replanned = True
+            self.save()
+            self.next_step("PLAN")
+            return
+        cs.approved = approved
+        self.next_step("GATE")
+
+    def c_gate(self) -> None:
+        st, cs = self.state, self.state.cycle_state
+        inc = effective_of(self.store, st.incumbent)
+        seen: dict[str, str] = {EffectiveConfig().digest(): "stock", inc.digest(): st.incumbent or "stock"}
+        for r in self.store.candidates():
+            if r.effective is not None and r.change.id not in cs.approved:
+                seen.setdefault(r.effective.digest(), r.change.id)
+        rejections, gated = [], []
+        for cid in cs.approved:
+            r = self.store.load_candidate(cid)
+            eff = materialize(inc, r.change.delta())
+            reasons, lossy = gate(eff, self.allow, policy=self.cfg.accuracy.policy,
+                                  min_model_len=self.cfg.workload.isl + self.cfg.workload.osl)
+            r.change = r.change.model_copy(update={"lossy": lossy})
+            if r.change.delta().is_empty():
+                reasons.append("empty change")
+            dig = eff.digest()
+            if not reasons and dig in seen:
+                reasons.append(f"duplicate of {seen[dig]} (same effective configuration)")
+            f = self.feasibility(eff)
+            r.feasibility = f.as_dict()
+            if not reasons and not f.feasible:
+                reasons += [f"infeasible: {x}" for x in f.reasons]
+            r.effective = eff
+            if reasons:
+                r.stage, r.gate_reasons = "rejected_gate", reasons
+                rejections += [f"{cid} ({r.change.title}): {x}" for x in reasons]
+            else:
+                r.stage = "gated"
+                seen[dig] = cid
+                gated.append(cid)
+            self.store.save_candidate(r)
+        st.last_gate_rejections = rejections + [x for x in st.last_gate_rejections if x.startswith("malformed")]
+        cs.gated = gated
+        self.event("gated", cycle=st.cycle, gated=gated, rejected=len(rejections))
+        self.next_step("SCREEN" if gated else "LEARN")
+
+    def c_screen(self) -> None:
+        st, cs = self.state, self.state.cycle_state
+        inc_label = st.incumbent or "stock"
+        inc = effective_of(self.store, st.incumbent)
+        size = max(1, self.cfg.node.max_parallel - 1)
+        if not cs.screen_batches:
+            for i in range(0, len(cs.gated), size):
+                cs.screen_batches.append({"control": None, "trials": {c: None for c in cs.gated[i:i + size]},
+                                          "rerun": False, "done": False})
+            self.save()
+        for b in cs.screen_batches:
+            if b["done"]:
+                continue
+            if b["control"] is None:
+                b["control"] = self.new_tid()
+                for c in b["trials"]:
+                    b["trials"][c] = self.new_tid()
+                self.save()
+            specs = [T.screen_spec(self.cfg, st.session_id, b["control"], inc_label, inc)]
+            for cid, tid in b["trials"].items():
+                specs.append(T.screen_spec(self.cfg, st.session_id, tid, cid, effective_of(self.store, cid)))
+            self.check_stop()
+            recs = self.run_trials(specs)
+            ctrl = recs[b["control"]]
+            if ctrl.classification != "ok":
+                if not b["rerun"]:
+                    b["rerun"], b["control"] = True, None
+                    self.event("screen_control_failed", cycle=st.cycle, classification=ctrl.classification)
+                    self.save()
+                    return  # re-enter: the batch is re-planned with new trial ids
+                cs.abandoned = f"screening control failed twice ({ctrl.classification})"
+                for cid in b["trials"]:
+                    r = self.store.load_candidate(cid)
+                    r.failure_class = "infra_failed"
+                    r.stage = "screened"
+                    self.store.save_candidate(r)
+                b["done"] = True
+                self.save()
+                continue
+            m_ctrl = self.measure(ctrl, inc_label)
+            for cid, tid in b["trials"].items():
+                rec, r = recs[tid], self.store.load_candidate(cid)
+                r.screen_trial, r.control_trial, r.stage = tid, b["control"], "screened"
+                r.failure_class = rec.classification
+                arm = rec.result.arm(cid) if rec.result else None
+                if arm is not None and arm.status != "ok":
+                    r.failure_hint = arm.failure_hint
+                if rec.classification == "ok":
+                    m = self.measure(rec, cid)
+                    r.screen_gain = stats.gain(m_ctrl.mean, m.mean)
+                    r.measurement = m
+                self.store.save_candidate(r)
+            b["done"] = True
+            self.save()
+        thr = self.cfg.measure.screen_advance_threshold
+        ranked = sorted((self.store.load_candidate(c) for c in cs.gated), key=lambda r: -(r.screen_gain or -1e9))
+        cs.to_confirm = [r.change.id for r in ranked if r.failure_class == "ok" and r.screen_gain is not None
+                         and r.screen_gain >= thr][: self.cfg.measure.advance_top]
+        self.event("screened", cycle=st.cycle, gains={c: self.store.load_candidate(c).screen_gain for c in cs.gated},
+                   advance=cs.to_confirm)
+        self.next_step("CONFIRM" if cs.to_confirm else "DECIDE")
+
+    def c_confirm(self) -> None:
+        st, cs = self.state, self.state.cycle_state
+        inc_label = st.incumbent or "stock"
+        inc = effective_of(self.store, st.incumbent)
+        stock_sets = self.stock_sets()
+        for cid in cs.to_confirm:
+            r = self.store.load_candidate(cid)
+            if r.stage in ("confirmed", "decided"):
+                continue
+            if cid not in cs.confirm_trials:
+                cs.confirm_trials[cid] = self.new_tid()
+                self.save()
+            tid = cs.confirm_trials[cid]
+            spec = T.confirm_spec(self.cfg, st.session_id, tid, inc_label, inc, cid, r.effective)
+            self.check_stop()
+            rec = self.run_trials([spec])[tid]
+            r.confirm_trial = tid
+            r.failure_class = rec.classification
+            arm = rec.result.arm(cid) if rec.result else None
+            if arm is not None and arm.status != "ok":
+                r.failure_hint = arm.failure_hint
+            if rec.classification == "ok":
+                ma, mb = self.measure(rec, inc_label), self.measure(rec, cid)
+                r.measurement = mb
+                r.gain = stats.gain(ma.mean, mb.mean)
+                r.ci95 = stats.bootstrap_ci(ma.instance_means, mb.instance_means, seed=self.cfg.workload.seed)
+                cand_set = arm.accuracy.sets.get("proxy") if arm and arm.accuracy else None
+                if cand_set is not None and "proxy" in stock_sets:
+                    ok, detail = stats.accuracy_gate(stock_sets["proxy"], cand_set,
+                                                     max_drop_points=self.cfg.accuracy.max_drop_points,
+                                                     policy=self.cfg.accuracy.policy)
+                    detail["ref_exact_match"] = self._ref_match(arm)
+                    r.accuracy_detail = detail
+                    r.accuracy_delta_points = cand_set.accuracy - stock_sets["proxy"].accuracy
+                    if not ok:
+                        r.failure_class = "accuracy_failed"
+                else:
+                    r.accuracy_detail = {"passed": False, "reason": "no accuracy result"}
+                    r.failure_class = "accuracy_failed"
+            r.stage = "confirmed"
+            self.store.save_candidate(r)
+            self.crash_hook("after_confirm")
+        self.next_step("DECIDE")
+
+    def _ref_match(self, arm) -> float | None:
+        rec = self.store.load_trial(self.state.stock_trial)
+        s = rec.result.arm("stock") if rec and rec.result else None
+        a, b = (s.accuracy.ref_outputs if s and s.accuracy else None), (arm.accuracy.ref_outputs if arm.accuracy else None)
+        if not a or not b:
+            return None
+        return sum(1 for x, y in zip(a, b) if x == y) / max(1, min(len(a), len(b)))
+
+    def c_decide(self) -> None:
+        st, cs = self.state, self.state.cycle_state
+        o = self.cfg.objective
+        keeps: list[CandidateRecord] = []
+        for cid in cs.gated:
+            r = self.store.load_candidate(cid)
+            if r.decision is not None or r.stage == "decided":
+                continue
+            if r.stage == "confirmed":
+                if r.failure_class in ("ok", "accuracy_failed") and r.gain is not None:
+                    slo_ok, slo_why = slo_check(r.measurement.p99_tpot_ms, r.measurement.p99_ttft_ms,
+                                                slo_tpot=o.slo_p99_tpot_ms, slo_ttft=o.slo_p99_ttft_ms)
+                    d = decide(gain=r.gain, ci=r.ci95, min_gain=self.cfg.measure.min_gain,
+                               accuracy_passed=r.failure_class != "accuracy_failed", slo_ok=slo_ok, slo_reason=slo_why)
+                    r.decision, r.decision_reason = d.decision, d.reason
+                elif r.failure_class == "infra_failed":
+                    r.decision_reason = "confirm trial failed for infrastructure reasons; not decided"
+                else:
+                    r.decision, r.decision_reason = "reject", f"confirm failed: {r.failure_class}"
+                r.stage = "decided"
+            elif r.stage == "screened" and r.failure_class not in ("ok", "infra_failed", None):
+                r.decision, r.decision_reason, r.stage = "reject", f"screen failed: {r.failure_class}", "decided"
+            if r.decision == "keep":
+                keeps.append(r)
+            self.store.save_candidate(r)
+        if keeps:
+            best = max(keeps, key=lambda r: r.gain)
+            for r in keeps:
+                if r is not best:
+                    r.decision = "inconclusive"
+                    r.decision_reason = (f"superseded: {best.change.id} kept in the same cycle with a larger gain; "
+                                         "re-propose on top of the new incumbent")
+                    self.store.save_candidate(r)
+            st.incumbent = best.change.id
+            st.incumbent_chain.append(best.change.id)
+            st.incumbent_measurement = best.measurement
+            st.cumulative_gain = (1 + st.cumulative_gain) * (1 + best.gain) - 1
+            cs.keep = best.change.id
+            st.cycles_without_keep = 0
+            self.log(f"keep {best.change.id}: {best.decision_reason}")
+        else:
+            st.cycles_without_keep += 1
+        cs.decided = [c for c in cs.gated if self.store.load_candidate(c).decision is not None]
+        self.event("decided", cycle=st.cycle, keep=cs.keep,
+                   decisions={c: self.store.load_candidate(c).decision for c in cs.gated})
+        self.next_step("LEARN")
+
+    def c_learn(self) -> None:
+        st, cs = self.state, self.state.cycle_state
+        decided = [self.store.load_candidate(c) for c in cs.decided]
+        decided = [r for r in decided if r.lesson is None and r.failure_class != "infra_failed"]
+        if decided:
+            items: dict[str, dict] = {}
+            if isinstance(self.proposer, LLMProposer) and self.llm is not None:
+                ctx = self.context()
+                from .proposers.llm import digest_for
+
+                logs = {}
+                for r in decided:
+                    if r.failure_class not in (None, "ok", "accuracy_failed"):
+                        tid = r.confirm_trial or r.screen_trial
+                        trec = self.store.load_trial(tid) if tid else None
+                        a = trec.result.arm(r.change.id) if trec and trec.result else None
+                        if a and a.log_excerpt:
+                            logs[r.change.id] = a.log_excerpt
+                try:
+                    items = analyst(self.llm, reference=self.reference,
+                                    digest_text=digest_for(ctx, self.proposer.dctx), decided=decided, logs=logs)
+                except LLMBudgetExceeded:
+                    raise
+                except Exception as e:  # analyst failure never blocks the session
+                    self.event("analyst_failed", error=str(e))
+            for r in decided:
+                it = items.get(r.change.id) or template_lesson(r)
+                r.outcome_summary, r.lesson = it["outcome_summary"], it["lesson"]
+                r.lesson_confidence = it.get("confidence", "low")
+                self.store.save_candidate(r)
+                st.lessons.append({"cid": r.change.id, "cycle": st.cycle, "lesson": r.lesson,
+                                   "confidence": r.lesson_confidence})
+        self.event("cycle_end", cycle=st.cycle, keep=cs.keep, abandoned=cs.abandoned)
+        st.cycle_state = None
+        self.save()
+
+    # ---------------------------------------------------------------- finalize / report
+
+    def p_finalize(self) -> None:
+        st = self.state
+        if st.incumbent is None:
+            st.final = {"skipped": "no candidate was kept; the stock configuration is the result",
+                        "gain": 0.0}
+            self.set_phase("REPORT")
+            return
+        if st.final_trial is None:
+            st.final_trial = self.new_tid()
+            self.save()
+        inc = effective_of(self.store, st.incumbent)
+        spec = T.confirm_spec(self.cfg, st.session_id, st.final_trial, "stock", EffectiveConfig(), "incumbent", inc,
+                              kind="final", acc_sets=("heldout",))
+        if self.store.stop_marker():
+            raise StopSession("user", finalize=False)
+        rec = self.run_trials([spec])[spec.trial_id]
+        final: dict = {"trial": spec.trial_id, "incumbent": st.incumbent, "classification": rec.classification}
+        if rec.classification == "ok":
+            ma, mb = self.measure(rec, "stock"), self.measure(rec, "incumbent")
+            final.update(stock=ma.model_dump(), incumbent_measurement=mb.model_dump(), gain=stats.gain(ma.mean, mb.mean),
+                         ci95=stats.bootstrap_ci(ma.instance_means, mb.instance_means, seed=self.cfg.workload.seed))
+            arm = rec.result.arm("incumbent")
+            ss = self.stock_sets()
+            if arm and arm.accuracy and "heldout" in arm.accuracy.sets and "heldout" in ss:
+                ok, detail = stats.accuracy_gate(ss["heldout"], arm.accuracy.sets["heldout"],
+                                                 max_drop_points=self.cfg.accuracy.max_drop_points,
+                                                 policy=self.cfg.accuracy.policy)
+                final["heldout_gate"] = detail
+                if not ok:
+                    prev = st.incumbent_chain[-2] if len(st.incumbent_chain) > 1 else None
+                    final["recommendation"] = (f"the final incumbent {st.incumbent} FAILED the held-out accuracy "
+                                               f"gate; recommend {prev or 'stock'} (last incumbent that passed the "
+                                               "proxy gate before it) and re-run FINALIZE for it")
+        st.final = final
+        self.save()
+        self.set_phase("REPORT")
+
+    def p_report(self) -> None:
+        from .report import write_report
+
+        st = self.state
+        records = self.kb_records()
+        n = self.kb.append(records) if self.kb is not None else 0
+        st.done = True
+        if st.stop_reason is None:
+            st.stop_reason = "completed"
+        st.budgets.wall_seconds = self.wall_used()
+        self.save()
+        path = write_report(self.store, self.cfg, st, self.allow, versions=self.versions())
+        self.event("report", path=str(path), kb_records=n)
+        self.log(f"report: {path} ({n} KB records)")
+        self.set_phase("DONE")
+
+    def kb_records(self) -> list[dict]:
+        from .kb import admissible, make_record
+
+        out = []
+        params = None
+        st = self.state
+        for r in self.store.candidates():
+            if admissible(r):
+                out.append(make_record(r, session_id=st.session_id, cfg=self.cfg, versions=self.versions(),
+                                       model_name=self.model_name, params_b=params, metric=self.metric,
+                                       baseline_metric=st.stock.mean if st.stock else None))
+        return out
+

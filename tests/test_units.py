@@ -1,0 +1,306 @@
+"""Unit tests (spec §17.1): models, config, gate, materialisation, feasibility, parsing, stats, digest, KB."""
+
+import json
+import math
+
+import pytest
+
+from conftest import FIX, ROOT, make_cfg, model_fixture
+from fermat.config import ConfigError, load
+from fermat.kb import KB, admissible
+from fermat.llm import digest
+from fermat.measure.decide import decide, slo_check
+from fermat.measure.stats import accuracy_gate, binom_two_sided, bootstrap_ci, gain
+from fermat.models import (CandidateRecord, ChangeSet, ConfigDelta, EffectiveConfig, Measurement, SetOutcome,
+                           TrialResult, TrialSpec)
+from fermat.space import feasibility as feas
+from fermat.space.allowlist import gate, materialize
+from fermat_node import accuracy, bench, failure
+
+# ------------------------------------------------------------------ models
+
+
+def test_models_round_trip():
+    cfg = make_cfg()
+    from fermat import trials as T
+
+    s = T.confirm_spec(cfg, "s", "t0001", "stock", EffectiveConfig(), "c0001",
+                       materialize(ConfigDelta(server_args={"max-num-seqs": 128})))
+    assert TrialSpec.model_validate_json(s.model_dump_json()) == s
+    ch = ChangeSet(id="c0001", title="t", hypothesis="h", proposer="random", server_args={"max-num-seqs": 64})
+    assert ChangeSet.model_validate_json(ch.model_dump_json()) == ch
+    assert s.arms[0].order == [0, 3] and s.arms[1].order == [1, 2]
+
+
+def test_server_args_rendering():
+    from fermat import trials as T
+
+    cfg = make_cfg()
+    eff = materialize(ConfigDelta(server_args={"enforce-eager": True, "enable-prefix-caching": False,
+                                               "max-num-seqs": 64},
+                                  compilation_config={"cudagraph_mode": "PIECEWISE"}, env={"TASK_QUEUE_ENABLE": "2"}))
+    sc = T.server_config(eff, cfg)
+    assert "--enforce-eager" in sc.args and "--no-enable-prefix-caching" in sc.args
+    assert sc.args[sc.args.index("--compilation-config") + 1] == '{"cudagraph_mode":"PIECEWISE"}'
+    assert sc.env == {"TASK_QUEUE_ENABLE": "2"}
+    cmd = T.bench_command(cfg)
+    assert "--ignore-eos" in cmd and "{base_url}" in cmd  # fixed workload command
+
+
+# ------------------------------------------------------------------ config
+
+
+def test_config_validation_errors(tmp_path, monkeypatch):
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    (tmp_path / ".anode").mkdir()
+    (tmp_path / ".anode" / "config").write_text("npus = 0-3\n")
+    p = tmp_path / "f.toml"
+    base = '[session]\nname = "x"\n[model]\npath = "/m"\n[llm]\nprovider = "fake"\n'
+    p.write_text(base)
+    assert load(p, tmp_path).session.name == "x"
+    for bad in ['[workload]\nmax_model_len = 100\n', '[node]\nnpus = "0-5"\n', '[bogus]\nx = 1\n',
+                '[workload]\ntp = 8\n', '[session]\n']:
+        p.write_text(base + bad if not bad.startswith("[session]") else bad + 'name = "BAD NAME"\n')
+        with pytest.raises(ConfigError):
+            load(p, tmp_path)
+    p.write_text(base.replace('"fake"', '"anthropic"'))
+    with pytest.raises(ConfigError, match="ANTHROPIC_API_KEY"):
+        load(p, tmp_path)
+
+
+def test_example_config_is_valid(tmp_path, monkeypatch):
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "x")
+    cfg = load(ROOT / "fermat.toml.example", ROOT)
+    assert cfg.workload.max_model_len >= cfg.workload.isl + cfg.workload.osl
+
+
+# ------------------------------------------------------------------ gate
+
+
+def test_gate_allows_and_rejects(allowlist):
+    ok = materialize(ConfigDelta(server_args={"max-num-seqs": 128}, env={"TASK_QUEUE_ENABLE": "2"},
+                                 compilation_config={"cudagraph_mode": "FULL_DECODE_ONLY"}))
+    assert gate(ok, allowlist) == ([], False)
+    cases = {
+        "above maximum": ConfigDelta(server_args={"max-num-seqs": 4096}),
+        "forbidden": ConfigDelta(server_args={"port": 1}),
+        "not in the allowlist": ConfigDelta(env={"LD_PRELOAD": "x"}),
+        "not one of": ConfigDelta(compilation_config={"cudagraph_mode": "BOGUS"}),
+        "expected bool": ConfigDelta(server_args={"enforce-eager": "yes"}),
+        "path": ConfigDelta(env={"TASK_QUEUE_ENABLE": "/etc/passwd"}),
+        "characters outside": ConfigDelta(env={"PYTORCH_NPU_ALLOC_CONF": "a;rm -rf"}),
+    }
+    for needle, delta in cases.items():
+        reasons, _ = gate(materialize(delta), allowlist)
+        assert any(needle in r for r in reasons), (needle, reasons)
+
+
+def test_gate_lossy_and_nested(allowlist):
+    lossy = materialize(ConfigDelta(server_args={"kv-cache-dtype": "fp8"}))
+    reasons, is_lossy = gate(lossy, allowlist, policy="lossless")
+    assert is_lossy and any("lossy" in r for r in reasons)
+    assert gate(lossy, allowlist, policy="lossy") == ([], True)
+    nested_ok = materialize(ConfigDelta(additional_config={"ascend_compilation_config": {"enable_npugraph_ex": False}}))
+    assert gate(nested_ok, allowlist)[0] == []
+    nested_bad = materialize(ConfigDelta(additional_config={"ascend_compilation_config": {"secret": 1}}))
+    assert any("not in the allowlist" in r for r in gate(nested_bad, allowlist)[0])
+
+
+def test_materialize_chain_and_dedupe():
+    a = ConfigDelta(server_args={"max-num-seqs": 128}, additional_config={"x": {"a": 1}})
+    b = ConfigDelta(server_args={"max-num-seqs": 64}, additional_config={"x": {"b": 2}})
+    eff = materialize(a, b)
+    assert eff.server_args == {"max-num-seqs": 64} and eff.additional_config == {"x": {"a": 1, "b": 2}}
+    same = materialize(ConfigDelta(server_args={"max-num-seqs": 64}, additional_config={"x": {"b": 2, "a": 1}}))
+    assert eff.digest() == same.digest()
+
+
+def test_harvest_disables_missing_keys(allowlist, harvest):
+    h = json.loads(json.dumps(harvest))
+    h["serve_options"]["options"] = [o for o in h["serve_options"]["options"] if "--async-scheduling" not in o["option_strings"]]
+    warns = allowlist.apply_harvest(h)
+    assert any("async-scheduling" in w for w in warns)
+    assert allowlist.get("server_args", "async-scheduling") is None
+
+
+def test_allowlist_matches_installed_version(allowlist, harvest):
+    assert allowlist.apply_harvest(harvest) == []
+
+
+# ------------------------------------------------------------------ feasibility
+
+
+@pytest.mark.parametrize("name,tp,ok,formula", [
+    ("olmoe-1b-7b", 1, True, "standard"), ("deepseek-v2-lite-chat", 1, True, "mla"),
+    ("qwen3.6-35b-a3b", 1, False, "full-attention"), ("qwen3.6-35b-a3b", 2, True, "full-attention")])
+def test_feasibility_models(name, tp, ok, formula):
+    m = model_fixture(name)
+    f = feas.check(EffectiveConfig(server_args={"tensor-parallel-size": tp}), model_cfg=m["config"],
+                   weights_bytes=m["safetensors_bytes"], isl=1024, osl=256, concurrency=32, default_tp=1, n_npus=4)
+    assert f.feasible is ok and formula in f.estimates["kv_formula"]
+
+
+def test_feasibility_rules():
+    m = model_fixture("olmoe-1b-7b")
+    kw = dict(model_cfg=m["config"], weights_bytes=m["safetensors_bytes"], isl=1024, osl=256, concurrency=32,
+              default_tp=1, n_npus=4)
+    f = feas.check(EffectiveConfig(server_args={"max-num-seqs": 16},
+                                   compilation_config={"cudagraph_capture_sizes": [8, 32]}), **kw)
+    assert not f.feasible and any("exceed max-num-seqs" in r for r in f.reasons)
+    assert any("throttles" in w for w in f.warnings)
+    f = feas.check(EffectiveConfig(server_args={"enable-expert-parallel": True}), **kw)
+    assert not f.feasible
+    f = feas.check(EffectiveConfig(server_args={"tensor-parallel-size": 8}), **kw)
+    assert not f.feasible
+
+
+# ------------------------------------------------------------------ node-side parsing
+
+
+def test_bench_result_parsing_real_fixture():
+    doc = json.loads((FIX / "bench_result_vllm0230.json").read_text())
+    p = bench.parse_result(doc)
+    assert p["completed"] == 128 and p["failed"] == 0
+    assert p["p50_tpot_ms"] == doc["median_tpot_ms"] and p["output_throughput"] > 1000
+    rendered = bench.render(["vllm", "bench", "--base-url", "{base_url}", "--x", "{nope}"], base_url="http://h:1")
+    assert rendered[3] == "http://h:1" and rendered[5] == "{nope}"
+
+
+@pytest.mark.parametrize("text,ans", [
+    ("so 3+4 = 7\n#### 7", 7.0), ("#### $1,234.50", 1234.5), ("the answer is 12 then 15", 15.0),
+    ("#### -3", -3.0), ("no number", None), ("#### 42\nQuestion: next 99", 42.0)])
+def test_gsm8k_extraction(text, ans):
+    assert accuracy.extract_answer(text) == ans
+
+
+def test_failure_classifier_stub():
+    log = (FIX / "logs" / "missing_acl_pythonpath.log").read_text()
+    assert failure.classify(log) == "crash"  # pattern table intentionally empty (to be filled from real logs)
+    assert not failure.is_infra("crash")
+
+
+# ------------------------------------------------------------------ statistics
+
+
+def test_mcnemar_hand_computed():
+    assert binom_two_sided(0, 0) == 1.0
+    assert math.isclose(binom_two_sided(0, 5), 2 / 32)
+    assert math.isclose(binom_two_sided(1, 10), 22 / 1024)
+    assert math.isclose(binom_two_sided(5, 10), 1.0)
+
+
+def _so(correct, ids=None):
+    ids = ids or [f"q{i}" for i in range(len(correct))]
+    return SetOutcome(name="proxy", n=len(correct), ids=ids, correct=correct,
+                      accuracy=100 * sum(correct) / len(correct))
+
+
+def test_accuracy_gate_cases():
+    stock = _so([1] * 60 + [0] * 40)
+    ok, d = accuracy_gate(stock, _so([1] * 60 + [0] * 40), max_drop_points=2.0)
+    assert ok and d["b"] == 0
+    # 3 lost of 100 -> 3 points > 2
+    ok, d = accuracy_gate(stock, _so([0] * 3 + [1] * 57 + [0] * 40), max_drop_points=2.0)
+    assert not ok and d["drop_points"] == 3.0
+    # drop within threshold but significant (b=8, c=7 -> drop 1 point, not significant) -> pass
+    cand = [0] * 8 + [1] * 52 + [1] * 7 + [0] * 33
+    ok, d = accuracy_gate(stock, _so(cand), max_drop_points=2.0)
+    assert ok and (d["b"], d["c"]) == (8, 7)
+    # b=6, c=0 on N=400 -> 1.5 points but p = 2/64 < 0.05 -> fail under lossless, pass under lossy
+    stock4 = _so([1] * 200 + [0] * 200)
+    cand4 = _so([0] * 6 + [1] * 194 + [0] * 200)
+    assert not accuracy_gate(stock4, cand4, max_drop_points=2.0)[0]
+    assert accuracy_gate(stock4, cand4, max_drop_points=2.0, policy="lossy")[0]
+
+
+def test_bootstrap_deterministic():
+    a, b = [100.0, 101.0], [104.0, 105.5]
+    assert bootstrap_ci(a, b, seed=0) == bootstrap_ci(a, b, seed=0)
+    lo, hi = bootstrap_ci(a, b, seed=0)
+    assert lo <= gain(sum(a) / 2, sum(b) / 2) <= hi and lo > 0
+
+
+@pytest.mark.parametrize("g,ci,acc,slo,expect", [
+    (0.05, (0.01, 0.09), True, True, "keep"),
+    (0.05, (-0.01, 0.09), True, True, "inconclusive"),
+    (0.01, (-0.01, 0.025), True, True, "reject"),
+    (0.02, (0.01, 0.035), True, True, "inconclusive"),  # gain < min_gain but CI not below
+    (0.08, (0.05, 0.11), False, True, "reject"),
+    (0.08, (0.05, 0.11), True, False, "reject"),
+])
+def test_decide_table(g, ci, acc, slo, expect):
+    assert decide(gain=g, ci=ci, min_gain=0.03, accuracy_passed=acc, slo_ok=slo).decision == expect
+
+
+def test_slo_check():
+    assert slo_check(50, 300, slo_tpot=0, slo_ttft=0) == (True, "")
+    ok, why = slo_check(50, 300, slo_tpot=40, slo_ttft=0)
+    assert not ok and "TPOT" in why
+
+
+# ------------------------------------------------------------------ digest
+
+
+def _cand(i: int) -> CandidateRecord:
+    ch = ChangeSet(id=f"c{i:04d}", title=f"idea {i}", hypothesis="h" * 100, proposer="random",
+                   server_args={"max-num-seqs": 8 + i})
+    return CandidateRecord(change=ch, cycle=i, stage="decided", screen_gain=0.01, decision="reject")
+
+
+def test_digest_truncation_order_and_bound():
+    cfg = make_cfg()
+    m = Measurement(metric="output_throughput_per_npu", mean=1000, instance_means=[1000])
+    kw = dict(cfg=cfg, versions={"vllm": "0.23.0"}, stock=m, stock_accuracy={"proxy": 60.0}, incumbent_id="c0001",
+              incumbent=EffectiveConfig(server_args={"max-num-seqs": 9}), incumbent_measurement=m,
+              cumulative_gain=0.05, budget_remaining={"npu_hours": 3}, feasibility=None, profile_summary=None,
+              rejection_reasons=["c0099: REJECTION-MARKER"], lessons=[{"cid": "c1", "cycle": 1, "lesson": "L" * 50,
+                                                                      "confidence": "low"}] * 20,
+              kb_hits=[])
+    hist = [_cand(i) for i in range(1, 200)]
+    full = digest.build(history=hist, max_chars=10**7, **kw)
+    small = digest.build(history=hist, max_chars=8000, **kw)
+    assert len(small) <= 8000 < len(full)
+    assert "REJECTION-MARKER" in small and "Incumbent" in small and "Stock" in small
+    assert "c0199" in small and "| c0001 |" not in small  # oldest rows dropped first
+    assert digest.build(history=hist, max_chars=8000, **kw) == small  # deterministic
+
+
+# ------------------------------------------------------------------ KB
+
+
+def test_kb_admission_and_levels(tmp_path):
+    ch = ChangeSet(id="c1", title="t", hypothesis="h", proposer="random", server_args={"max-num-seqs": 64})
+    assert admissible(CandidateRecord(change=ch, cycle=1, confirm_trial="t1", decision="reject"))
+    assert not admissible(CandidateRecord(change=ch, cycle=1, screen_gain=0.05))
+    assert not admissible(CandidateRecord(change=ch, cycle=1, failure_class="infra_failed", confirm_trial="t1",
+                                          decision="reject"))
+    assert admissible(CandidateRecord(change=ch, cycle=1, failure_class="server_failed", failure_hint="oom"))
+    assert not admissible(CandidateRecord(change=ch, cycle=1, failure_class="server_failed", failure_hint="crash"))
+    v = {"cann": "9.1.0", "vllm_ascend": "0.23.0", "vllm": "0.23.0", "torch_npu": "2.10.0"}
+    wl = {"isl": 1024, "osl": 256, "concurrency": 32, "tp": 1}
+    recs = [
+        {"id": "a", "model": {"name": "M", "family": "f"}, "workload": wl, "versions": v, "outcome": "rejected", "gain": 0.01},
+        {"id": "b", "model": {"name": "M", "family": "f"}, "workload": {**wl, "concurrency": 64}, "versions": v,
+         "outcome": "kept", "gain": 0.05},
+        {"id": "c", "model": {"name": "N", "family": "f"}, "workload": wl, "versions": v, "outcome": "kept", "gain": 0.2},
+        {"id": "d", "model": {"name": "N", "family": "f"}, "workload": wl, "versions": {**v, "cann": "8"},
+         "outcome": "kept", "gain": 0.3},
+        {"id": "e", "model": {"name": "Z", "family": "g"}, "workload": wl, "versions": v, "outcome": "kept", "gain": 0.9},
+    ]
+    kb = KB(tmp_path / "kb.jsonl")
+    assert kb.append(recs) == 5 and kb.append(recs) == 0
+    hits = kb.query(model="M", family="f", workload=wl, versions=v)
+    assert [h["id"] for h in hits] == ["a", "b", "c", "d"]
+    assert [h["_level"] for h in hits] == [1, 2, 3, 4]
+
+
+def test_trial_result_parses_driver_output(tmp_path):
+    # the stdlib driver writes plain dicts; the coordinator must parse them
+    doc = {"trial_id": "t1", "status": "ok", "attempt": 0, "arms": [
+        {"arm": "stock", "status": "ok", "startup_s": [90.0], "failure_hint": None, "log_excerpt": None,
+         "accuracy": {"sets": {}, "ref_outputs": None, "degenerate": False, "degenerate_reason": None,
+                      "api": "completions"}}],
+        "benches": [], "devices": [2], "npus_start": None, "npus_end": None, "foreign_processes_seen": False,
+        "versions": {}, "started": "", "ended": "", "complete": True, "infra_reason": None}
+    r = TrialResult.model_validate(doc)
+    assert r.arm("stock").accuracy.api == "completions"

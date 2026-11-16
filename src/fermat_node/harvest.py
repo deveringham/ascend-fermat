@@ -299,6 +299,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("out")
     ap.add_argument("--model", action="append", default=[])
     a = ap.parse_args(argv)
+    if not os.path.isabs(a.out):  # relative to the project dir on the node (outputs live there)
+        a.out = os.path.join(os.environ.get("ANODE_PROJECT_DIR", os.getcwd()), a.out)
     doc = harvest(a.model)
     os.makedirs(os.path.dirname(os.path.abspath(a.out)), exist_ok=True)
     tmp = a.out + ".tmp"

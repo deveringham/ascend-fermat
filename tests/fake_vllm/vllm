@@ -56,7 +56,7 @@ def serve(argv):
 
     def reply(prompt):
         for q, (qid, ans) in answers.items():
-            if prompt.startswith(q):
+            if q in prompt:
                 a = float(ans)
                 if not surface.answer_correct(cfg, qid, seed):
                     a += 1

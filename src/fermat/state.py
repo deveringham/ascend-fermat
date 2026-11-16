@@ -111,6 +111,8 @@ class SessionStore:
         return self.state_path.exists()
 
     def create(self, state: SessionState, config_text: str, allowlist_hash: str) -> None:
+        if self.root.exists() and any(self.root.iterdir()):
+            raise FileExistsError(f"session directory {self.root} already exists")
         self.root.mkdir(parents=True, exist_ok=True)
         for sub in ("candidates", "trials", "llm"):
             (self.root / sub).mkdir(exist_ok=True)
@@ -139,8 +141,8 @@ class SessionStore:
 
     # ---------------------------------------------------------------- events
 
-    def event(self, kind: str, **data: Any) -> None:
-        rec = {"time": utcnow_iso(), "event": kind, **data}
+    def event(self, _event: str, **data: Any) -> None:
+        rec = {"time": utcnow_iso(), "event": _event, **data}
         with open(self.root / "events.jsonl", "a", encoding="utf-8") as f:
             f.write(json.dumps(rec, default=str) + "\n")
             f.flush()

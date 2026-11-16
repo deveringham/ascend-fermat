@@ -1,0 +1,87 @@
+# fermat.toml — one file per optimisation target (model + workload). Spec §5.
+# Unknown keys are errors. Copy with `fermat init`, then `fermat doctor`.
+
+[session]
+name = "dsv2lite-c32"            # prefix for session ids and anode job names: [a-z0-9-]{1,24}
+data_root = "runs"               # relative to the project root; must be in .anode/exclude
+
+[node]
+mode = "remote"                  # remote: coordinator off-node (needed for the Anthropic API); local: on the node
+anode = "tools/ascend-node/bin/anode"
+npus = "0-3"                     # pool for --npus-any; must be within .anode/config npus
+max_parallel = 4                 # concurrent trial jobs (also bounded by free devices / tp)
+# Python with vllm + vllm-ascend on the node (§9.5). Must equal `venv` in .anode/config.
+# Until `fermat setup-venv` has built ~/fermat-trial-venv, use the reference venv read-only:
+trial_venv = "~/moe-reliability-ascend/.venv"
+startup_timeout_min = 20
+poll_seconds = 20                # how often the coordinator polls anode status
+
+[model]
+# On the node. Weights live in the HF cache (snapshot directory with config.json).
+path = "/home/dylan/.cache/huggingface/hub/models--deepseek-ai--DeepSeek-V2-Lite-Chat/snapshots/85864749cd611b4353ce1decdb286193298f64c7"
+served_name = "model"
+trust_remote_code = true
+family = "deepseek_v2"           # free text used for KB matching
+moe = true
+mla = true
+
+[workload]                       # fixed by the coordinator; candidates cannot change it
+isl = 1024
+osl = 256
+concurrency = 32
+num_prompts = 320                # per confirmation bench
+screen_num_prompts = 128         # per screening bench
+warmup_prompts = 64
+seed = 0
+tp = 1                           # stock baseline parallelism
+max_model_len = 2048             # must be >= isl + osl
+
+[objective]
+primary = "output_throughput_per_npu"   # or output_throughput, total_token_throughput_per_npu
+slo_p99_tpot_ms = 0              # 0 = no constraint
+slo_p99_ttft_ms = 0
+
+[accuracy]
+policy = "lossless"              # lossless (default) | lossy (§11.3)
+proxy_size = 200                 # questions from data/gsm8k/proxy.jsonl
+heldout_size = 800
+max_drop_points = 2.0            # gate threshold vs stock, percentage points
+concurrency = 16                 # fixed for all accuracy runs
+max_tokens = 512
+
+[measure]
+benches_per_server = 2
+confirm_pattern = "ABBA"         # incumbent/candidate server order in a confirm job
+min_gain = 0.03                  # set from `fermat noise` (§11.1)
+screen_advance_threshold = 0.0   # screening gain vs in-batch control needed to advance
+advance_top = 2                  # max candidates confirmed per cycle
+
+[budget]
+npu_hours = 6.0                  # sum over jobs of (running time x devices)
+wall_hours = 12.0
+llm_usd = 20.0
+max_cycles = 8
+plateau_cycles = 3               # stop after this many cycles without a keep
+candidates_per_cycle = 3
+
+[proposer]
+kind = "llm"                     # llm | random | tpe
+seed = 0                         # random / tpe / fake provider
+
+[llm]
+provider = "anthropic"           # anthropic | openai_compat | fake
+model = "claude-opus-5-5"
+base_url = ""                    # openai_compat only, e.g. http://host:8000/v1
+api_key_env = "ANTHROPIC_API_KEY"   # name of the env var holding the key; never the key itself
+digest_max_chars = 60000         # lower for small self-hosted models
+critic = true
+fake_script = ""                 # provider = "fake": optional scripted responses (JSON)
+[llm.effort]                     # anthropic only (output_config.effort)
+planner = "high"
+critic = "medium"
+analyst = "low"
+[llm.price_usd_per_mtok]         # for the llm_usd budget; update when prices change
+input = 4.0
+output = 20.0
+cache_read = 0.2
+cache_write = 5.0
