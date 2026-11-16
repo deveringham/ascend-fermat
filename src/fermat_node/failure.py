@@ -46,6 +46,12 @@ PATTERNS: list[tuple[str, re.Pattern[str]]] = [
     # torch_npu caching allocator: "torch.OutOfMemoryError: NPU out of memory. Tried to allocate
     # 258.00 MiB (NPU 0; 60.96 GiB total capacity; ...)" (oom_npu_alloc.log).
     ("oom", re.compile(r"NPU out of memory|torch\.OutOfMemoryError")),
+    # Failure inside NPU graph capture (after oom: running out of memory while capturing is an oom).
+    # "RuntimeError: Do not support TASK_QUEUE_ENABLE = 2 during NPU graph capture, please export
+    # TASK_QUEUE_ENABLE=1/0." raised from torch_npu's NPUGraph.capture_begin, followed by "ERR00007 PTA
+    # feature not supported" (graph_capture_task_queue_2.log: candidate env TASK_QUEUE_ENABLE=2, stock
+    # graph mode, OLMoE, 2026-11-16).
+    ("graph_capture", re.compile(r"during NPU graph capture|\bcapture_begin\(")),
 ]
 
 

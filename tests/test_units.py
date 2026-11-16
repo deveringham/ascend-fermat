@@ -165,6 +165,14 @@ def test_feasibility_rules():
     assert not f.feasible
     f = feas.check(EffectiveConfig(server_args={"tensor-parallel-size": 8}), **kw)
     assert not f.feasible
+    # measured on the node: level-2 task queue fails inside NPU graph capture (stock graph mode)
+    f = feas.check(EffectiveConfig(env={"TASK_QUEUE_ENABLE": "2"}), **kw)
+    assert not f.feasible and any("graph capture" in r for r in f.reasons)
+    assert feas.check(EffectiveConfig(env={"TASK_QUEUE_ENABLE": "2"}, server_args={"enforce-eager": True}),
+                      **kw).feasible
+    assert feas.check(EffectiveConfig(env={"TASK_QUEUE_ENABLE": "2"},
+                                      compilation_config={"cudagraph_mode": "NONE"}), **kw).feasible
+    assert feas.check(EffectiveConfig(env={"TASK_QUEUE_ENABLE": "1"}), **kw).feasible
 
 
 # ------------------------------------------------------------------ node-side parsing
@@ -193,6 +201,7 @@ def test_gsm8k_extraction(text, ans):
     ("env_libopapi_missing.log", "env_broken", True, "not in libopapi.so"),
     ("missing_acl_pythonpath.log", "env_broken", True, "No module named 'acl'"),
     ("oom_npu_alloc.log", "oom", False, "NPU out of memory. Tried to allocate 258.00 MiB"),
+    ("graph_capture_task_queue_2.log", "graph_capture", False, "capture_begin("),
 ])
 def test_failure_classifier_on_node_logs(fixture, hint, infra, decided_by):
     log = (FIX / "logs" / fixture).read_text(encoding="utf-8", errors="replace")

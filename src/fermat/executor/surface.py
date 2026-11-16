@@ -4,10 +4,11 @@ Works on a materialised config as a plain dict:
     {"server_args": {...}, "env": {...}, "compilation_config": {...}, "additional_config": {...}}
 
 Planted structure (what scenario tests look for):
-  * best region: max-num-seqs ~128, cudagraph_mode FULL_DECODE_ONLY, TASK_QUEUE_ENABLE=2, async-scheduling
+  * best region: max-num-seqs ~128, cudagraph_mode FULL_DECODE_ONLY, TASK_QUEUE_ENABLE=1, async-scheduling
   * crash regions: gpu-memory-utilization > 0.93 with max-num-seqs > 256 -> OOM;
     cudagraph_mode FULL with enforce-eager -> config error;
-    enable-expert-parallel with tensor-parallel-size 1 -> config error
+    enable-expert-parallel with tensor-parallel-size 1 -> config error;
+    TASK_QUEUE_ENABLE=2 with graph capture on -> graph-capture failure (as measured on the node)
   * accuracy-breaking: VLLM_ASCEND_ENABLE_NZ=2 flips 10% of answers to wrong
 """
 
@@ -23,6 +24,9 @@ STOCK_ACCURACY = 0.60
 OOM_LINE = "RuntimeError: NPU out of memory. Tried to allocate 2.00 GiB (fake)"
 CONFIG_ERROR_LINE = "ValueError: cudagraph_mode FULL is incompatible with enforce_eager (fake)"
 EP_ERROR_LINE = "ValueError: enable_expert_parallel requires tensor_parallel_size > 1 (fake)"
+# the real line from tests/fixtures/logs/graph_capture_task_queue_2.log
+GRAPH_CAPTURE_LINE = ("RuntimeError: Do not support TASK_QUEUE_ENABLE = 2 during NPU graph capture, "
+                      "please export TASK_QUEUE_ENABLE=1/0. (fake)")
 
 
 def _u(*parts: object) -> float:
@@ -44,6 +48,9 @@ def failure(cfg: dict) -> tuple[str, str] | None:
         return "server_failed", CONFIG_ERROR_LINE
     if sa.get("enable-expert-parallel") is True and int(sa.get("tensor-parallel-size", 1)) == 1:
         return "server_failed", EP_ERROR_LINE
+    if (cfg.get("env", {}).get("TASK_QUEUE_ENABLE") == "2" and sa.get("enforce-eager") is not True
+            and cc.get("cudagraph_mode", "FULL_AND_PIECEWISE") != "NONE"):
+        return "server_failed", GRAPH_CAPTURE_LINE
     return None
 
 
@@ -62,7 +69,7 @@ def throughput_factor(cfg: dict, concurrency: int) -> float:
         f *= 0.6
     f *= {"FULL_DECODE_ONLY": 1.06, "FULL": 1.04, "NONE": 0.6, "FULL_AND_PIECEWISE": 1.03}.get(
         str(cc.get("cudagraph_mode", "")), 1.0)
-    f *= {"2": 1.05, "1": 1.02, "0": 0.97}.get(env.get("TASK_QUEUE_ENABLE", ""), 1.0)
+    f *= {"2": 1.02, "1": 1.05, "0": 0.97}.get(env.get("TASK_QUEUE_ENABLE", ""), 1.0)
     if sa.get("async-scheduling") is True:
         f *= 1.04
     tp = int(sa.get("tensor-parallel-size", 1))

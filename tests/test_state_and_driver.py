@@ -139,7 +139,7 @@ def _run_driver(tmp_path: Path, spec, env_extra=None) -> dict:
 
 def test_driver_confirm_abba_with_accuracy(tmp_path):
     cfg = make_cfg(accuracy={"proxy_size": 20}, workload={"num_prompts": 20, "warmup_prompts": 2})
-    cand = materialize(ConfigDelta(env={"TASK_QUEUE_ENABLE": "2"}))
+    cand = materialize(ConfigDelta(env={"TASK_QUEUE_ENABLE": "1"}))
     spec = T.confirm_spec(cfg, "s", "t0001", "stock", EffectiveConfig(), "c0001", cand)
     r = _run_driver(tmp_path, spec)
     assert r["status"] == "ok" and r["complete"]

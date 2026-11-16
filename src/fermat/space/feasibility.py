@@ -88,6 +88,14 @@ def check(eff: EffectiveConfig, *, model_cfg: dict, weights_bytes: int, isl: int
     if too_big:
         reasons.append(f"cudagraph_capture_sizes {too_big} exceed max-num-seqs {seqs}")
 
+    # torch_npu refuses level-2 task queueing inside NPU graph capture, which stock vllm-ascend does
+    # (cudagraph_mode FULL_AND_PIECEWISE): "Do not support TASK_QUEUE_ENABLE = 2 during NPU graph
+    # capture" (smoke session olmoe-smoke-20261116T120411, c0003; tests/fixtures/logs/graph_capture_task_queue_2.log).
+    graphs_on = sa.get("enforce-eager") is not True and cc.get("cudagraph_mode", "FULL_AND_PIECEWISE") != "NONE"
+    if eff.env.get("TASK_QUEUE_ENABLE") == "2" and graphs_on:
+        reasons.append("TASK_QUEUE_ENABLE=2 is rejected during NPU graph capture; it needs enforce-eager "
+                       "or cudagraph_mode NONE")
+
     c = text_config(model_cfg)
     heads = int(c.get("num_attention_heads", 0) or 0)
     if heads and heads % tp:
