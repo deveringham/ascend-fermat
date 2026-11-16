@@ -115,9 +115,6 @@ class FakeExecutor:
     def fetch(self, h: JobHandle, rel_path: str) -> Path:
         return self.data_root / rel_path
 
-    def fetch_file(self, h: JobHandle, remote_path: str) -> str | None:
-        return None
-
     def log_tail(self, h: JobHandle, n: int = 200) -> str:
         return ""
 

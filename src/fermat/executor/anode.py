@@ -3,13 +3,12 @@
 from __future__ import annotations
 
 import json
-import shlex
 import subprocess
 import time
 from datetime import datetime
 from pathlib import Path
 
-from .base import ExecutorError, InfraError, JobHandle, JobRequest, JobStatus, job_command
+from .base import ExecutorError, InfraError, JobHandle, JobRequest, JobStatus, _shell_word, job_command
 
 RETRY_DELAYS = (5, 20, 60)
 
@@ -99,27 +98,10 @@ class AnodeExecutor:
             self._call(["pull", rel_path], ok_codes=(0,), timeout=900)
         return self.data_root / rel_path
 
-    def fetch_file(self, h: JobHandle, remote_path: str) -> str | None:
-        """Read a small file from the node (npus-start/end.json)."""
-        if self.mode == "local":
-            try:
-                return Path(remote_path).read_text()
-            except OSError:
-                return None
-        try:
-            p = self._run(["ssh", self._host(), "cat", shlex.quote(remote_path)], capture_output=True,
-                          text=True, timeout=60)
-        except (subprocess.TimeoutExpired, OSError):
-            return None
-        return p.stdout if p.returncode == 0 else None
-
     def config(self) -> dict[str, str]:
         """Effective anode config (`anode config`: 'key = value   # source' lines)."""
         p = self._call(["config"], ok_codes=(0,))
         return parse_anode_config(p.stdout)
-
-    def _host(self) -> str:
-        return self.config().get("host", "ascend")
 
     def log_tail(self, h: JobHandle, n: int = 200) -> str:
         p = self._call(["logs", h.name, "-n", str(n)], ok_codes=(0, 1))
@@ -134,7 +116,8 @@ class AnodeExecutor:
 
     def run_foreground(self, argv: list[str], timeout: float = 600) -> subprocess.CompletedProcess:
         """Short foreground command on the node (doctor checks)."""
-        return self._call(["run", "--", shlex.join(argv)], ok_codes=tuple(range(256)), timeout=timeout)
+        cmd = " ".join(_shell_word(t) for t in argv)
+        return self._call(["run", "--", cmd], ok_codes=tuple(range(256)), timeout=timeout)
 
     def now(self) -> float:
         return time.time()
