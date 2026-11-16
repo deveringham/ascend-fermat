@@ -1,0 +1,45 @@
+# M2 done criterion: a random-proposer smoke session on the node (OLMoE-1B-7B, 1 NPU per trial).
+[session]
+name = "olmoe-rsmoke"
+
+[node]
+mode = "remote"
+npus = "0-3"
+max_parallel = 4
+trial_venv = "~/moe-reliability-ascend/.venv"   # read-only fallback (§9.5)
+startup_timeout_min = 15
+poll_seconds = 20
+
+[model]
+path = "/home/dylan/.cache/huggingface/hub/models--allenai--OLMoE-1B-7B-0924/snapshots/6d84c48581ece794365f2b8e9cfb043c68ade9c5"
+served_name = "model"
+trust_remote_code = true
+family = "olmoe"
+moe = true
+mla = false
+
+[workload]
+isl = 1024
+osl = 256
+concurrency = 32
+num_prompts = 320
+screen_num_prompts = 128
+warmup_prompts = 64
+tp = 1
+max_model_len = 2048
+
+[measure]
+advance_top = 1
+
+[budget]
+npu_hours = 2.5
+wall_hours = 4.0
+max_cycles = 1
+candidates_per_cycle = 3
+
+[proposer]
+kind = "random"
+seed = 0
+
+[llm]
+provider = "fake"

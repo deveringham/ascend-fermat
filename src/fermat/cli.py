@@ -423,9 +423,13 @@ def _noise_warning(cfg: Config) -> None:
 
 
 def cmd_start(a) -> int:
-    cfg, text = load_cfg(a.config, check_env=True)
+    cfg, text = load_cfg(a.config, check_env=False)
     if a.proposer:
         cfg.proposer.kind = a.proposer
+    try:  # the API key is needed only when the effective proposer is the LLM
+        config_mod.validate_environment(cfg, project_root(), check_env=True)
+    except ConfigError as e:
+        sys.exit(f"fermat: {e}")
     if a.profile or a.sweep:
         print("note: --profile and --sweep arrive with milestone M4; ignored")
     code, data = roots(cfg)
