@@ -50,6 +50,19 @@ def test_server_args_rendering():
 # ------------------------------------------------------------------ config
 
 
+@pytest.mark.parametrize("path,name,want", [
+    ("/home/u/.cache/huggingface/hub/models--allenai--OLMoE-1B-7B-0924/snapshots/6d84c48581ece794365f2b8e9cfb043c68ade9c5",
+     "", "allenai/OLMoE-1B-7B-0924"),
+    ("/home/u/.cache/huggingface/hub/models--deepseek-ai--DeepSeek-V2-Lite-Chat/snapshots/8586474/", "",
+     "deepseek-ai/DeepSeek-V2-Lite-Chat"),
+    ("~/models/DeepSeek-V2-Lite-Chat/", "", "DeepSeek-V2-Lite-Chat"),
+    ("/any/snapshot/abc123", "OLMoE-1B-7B-0924", "OLMoE-1B-7B-0924"),
+])
+def test_model_display_name_for_kb(path, name, want):
+    # The KB matches records by model name; a snapshot hash would never match across snapshots.
+    assert make_cfg(model={"path": path, "name": name}).model.display_name == want
+
+
 def test_config_validation_errors(tmp_path, monkeypatch):
     monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
     (tmp_path / ".anode").mkdir()
@@ -173,10 +186,45 @@ def test_gsm8k_extraction(text, ans):
     assert accuracy.extract_answer(text) == ans
 
 
-def test_failure_classifier_stub():
-    log = (FIX / "logs" / "missing_acl_pythonpath.log").read_text()
-    assert failure.classify(log) == "crash"  # pattern table intentionally empty (to be filled from real logs)
-    assert not failure.is_infra("crash")
+# One case per captured node log (tests/fixtures/logs/); see the comments in fermat_node/failure.py.
+@pytest.mark.parametrize("fixture,hint,infra,decided_by", [
+    ("devices_busy_free_memory.log", "devices_busy", True, "Free memory on device (4.31/60.96 GiB)"),
+    ("env_libatb_missing.log", "env_broken", True, "OSError: libatb.so: cannot open shared object file"),
+    ("env_libopapi_missing.log", "env_broken", True, "not in libopapi.so"),
+    ("missing_acl_pythonpath.log", "env_broken", True, "No module named 'acl'"),
+    ("oom_npu_alloc.log", "oom", False, "NPU out of memory. Tried to allocate 258.00 MiB"),
+])
+def test_failure_classifier_on_node_logs(fixture, hint, infra, decided_by):
+    log = (FIX / "logs" / fixture).read_text(encoding="utf-8", errors="replace")
+    got, line = failure.diagnose(log)
+    assert got == hint and failure.classify(log) == hint
+    assert failure.is_infra(got) is infra
+    assert decided_by in line
+
+
+def test_failure_classifier_ignores_healthy_startup_noise():
+    # A healthy stock start-up logs Triton import ERRORs and "Free memory on device (60.6/60.96 GiB)
+    # on startup" (INFO).
+    log = (FIX / "logs" / "ok_stock_olmoe_startup.log").read_text(encoding="utf-8", errors="replace")
+    assert "Free memory on device" in log and "Failed to import Triton kernels" in log
+    assert failure.diagnose(log) == ("crash", None)
+    # Multi-process (TP) workers log "ImportError: libtorch_cuda.so: cannot open shared object file"
+    # as a WARNING on every Ascend start-up; it is not an environment failure.
+    tp_log = (FIX / "logs" / "env_libopapi_missing.log").read_text(encoding="utf-8", errors="replace")
+    warnings = "\n".join(ln for ln in tp_log.splitlines() if "libtorch_cuda.so" in ln)
+    assert "WARNING" in warnings and "cannot open shared object file" in warnings
+    assert failure.diagnose(warnings) == ("crash", None)
+
+
+def test_failure_free_memory_check_blames_candidate_only_on_an_idle_device():
+    msg = ("ValueError: Free memory on device ({free}/60.96 GiB) on startup is less than desired GPU memory "
+           "utilization ({util}, {want} GiB). Decrease GPU memory utilization or reduce GPU memory used by "
+           "other processes.")
+    # someone else holds ~22 GiB: the node's fault, whatever the candidate asked for
+    assert failure.classify(msg.format(free="38.70", util="0.92", want="56.08")) == "devices_busy"
+    # an idle device (0.994 free) that still cannot satisfy the request: the candidate asked for too much
+    assert failure.classify(msg.format(free="60.60", util="0.999", want="60.90")) == "oom"
+    assert not failure.is_infra("oom") and not failure.is_infra("crash")
 
 
 # ------------------------------------------------------------------ statistics

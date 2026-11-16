@@ -49,13 +49,27 @@ class NodeCfg(_S):
         return parse_npus(self.npus)
 
 
+_HF_SNAPSHOT = re.compile(r"(?:^|/)models--(?P<org>[^/]+?)--(?P<name>[^/]+)/snapshots/[^/]+/?$")
+
+
 class ModelCfg(_S):
     path: str
+    name: str = Field("", pattern=r"^[A-Za-z0-9_./-]{0,128}$")   # KB identity; "" = derived from path
     served_name: str = Field("model", pattern=r"^[A-Za-z0-9_.-]{1,64}$")
     trust_remote_code: bool = True
     family: str = ""
     moe: bool = False
     mla: bool = False
+
+    @property
+    def display_name(self) -> str:
+        """`name`, else "org/model" from a Hugging Face cache snapshot path, else the last path part."""
+        if self.name:
+            return self.name
+        m = _HF_SNAPSHOT.search(self.path)
+        if m:
+            return f"{m['org']}/{m['name']}"
+        return Path(self.path.rstrip("/")).name
 
 
 class WorkloadCfg(_S):

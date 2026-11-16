@@ -1,0 +1,58 @@
+[anode 2026-11-15T20:01:00Z] waiting for session 'moe-reliability-ascend-qwen3-30b-download-2' to finish (timeout 1440 min)
+[anode 2026-11-15T20:02:00Z] session 'moe-reliability-ascend-qwen3-30b-download-2' finished after 1 min
+[anode 2026-11-15T20:02:00Z] waiting for NPUs [0 1 2 3] to be free (timeout 1440 min)
+[anode 2026-11-15T22:20:18Z] NPUs [0 1 2 3] free after 138 min
+[anode 2026-11-15T22:20:18Z] running: export OMP_NUM_THREADS=64 OPENBLAS_NUM_THREADS=64 FAULT_DEVICES_PER_MODEL=2; echo "--- OLMoE split over 2 NPUs (path check)"; uv run python scripts/fault_m0.py --skip-cpu --out results/probes/fault-m0-olmoe-split2.json; echo "--- Qwen3-30B-A3B M0"; uv run python scripts/fault_m0.py --model Qwen/Qwen3-30B-A3B --out results/probes/fault-m0-qwen3-30b-a3b.json
+--- OLMoE split over 2 NPUs (path check)
+/home/dylan/moe-reliability-ascend/.venv/lib/python3.12/site-packages/torch_npu/utils/collect_env.py:58: UserWarning: Warning: The /usr/local/Ascend/cann-9.1.0 owner does not match the current owner.
+  warnings.warn(f"Warning: The {path} owner does not match the current owner.")
+/home/dylan/moe-reliability-ascend/.venv/lib/python3.12/site-packages/torch_npu/utils/collect_env.py:58: UserWarning: Warning: The /usr/local/Ascend/cann-9.1.0/aarch64-linux/ascend_ops_install.info owner does not match the current owner.
+  warnings.warn(f"Warning: The {path} owner does not match the current owner.")
+/home/dylan/moe-reliability-ascend/.venv/lib/python3.12/site-packages/torch_npu/utils/collect_env.py:58: UserWarning: Warning: The /usr/local/Ascend/cann-9.1.0 owner does not match the current owner.
+  warnings.warn(f"Warning: The {path} owner does not match the current owner.")
+/home/dylan/moe-reliability-ascend/.venv/lib/python3.12/site-packages/torch_npu/utils/collect_env.py:58: UserWarning: Warning: The /usr/local/Ascend/cann-9.1.0/aarch64-linux/ascend_ops_install.info owner does not match the current owner.
+  warnings.warn(f"Warning: The {path} owner does not match the current owner.")
+[W1116 06:20:29.677769990 NPUCachingAllocator.cpp:202] Warning: The current CANN and HDK(driver) versions require processing for 32 padding size, with memory allocation. (function operator())
+[PASS] overflow_mode_determined: {"mode": "inf_nan", "vector_add_overflow": "inf", "cube_matmul_overflow": "inf", "is_support_inf_nan": true}
+Warning: You are sending unauthenticated requests to the HF Hub. Please set a HF_TOKEN to enable higher rate limits and faster downloads.
+Loading weights:   0%|          | 0/179 [00:00<?, ?it/s]Loading weights:   2%|▏         | 4/179 [00:00<00:15, 11.10it/s]Loading weights:   8%|▊         | 15/179 [00:00<00:06, 25.00it/s]Loading weights:  15%|█▍        | 26/179 [00:01<00:05, 27.57it/s]Loading weights:  21%|██        | 37/179 [00:01<00:05, 28.40it/s]Loading weights:  27%|██▋       | 48/179 [00:01<00:04, 28.93it/s]Loading weights:  33%|███▎      | 59/179 [00:02<00:04, 28.69it/s]Loading weights:  39%|███▉      | 70/179 [00:02<00:03, 28.82it/s]Loading weights:  45%|████▌     | 81/179 [00:02<00:03, 29.20it/s]Loading weights:  51%|█████▏    | 92/179 [00:03<00:03, 28.91it/s]Loading weights:  58%|█████▊    | 103/179 [00:03<00:02, 28.88it/s]Loading weights:  64%|██████▎   | 114/179 [00:04<00:02, 28.84it/s]Loading weights:  70%|██████▉   | 125/179 [00:04<00:01, 29.24it/s]Loading weights:  76%|███████▌  | 136/179 [00:04<00:01, 29.38it/s]Loading weights:  82%|████████▏ | 147/179 [00:05<00:01, 29.13it/s]Loading weights:  88%|████████▊ | 158/179 [00:05<00:00, 29.01it/s]Loading weights:  94%|█████████▍| 169/179 [00:05<00:00, 28.74it/s]Loading weights: 100%|██████████| 179/179 [00:05<00:00, 29.86it/s]
+/home/dylan/moe-reliability-ascend/.venv/lib/python3.12/site-packages/transformers/models/olmoe/modeling_olmoe.py:322: UserWarning: Cannot create tensor with interal format while allow_internel_format=False, tensor will be created with base format. (Triggered internally at ../torch_npu/csrc/aten/common/TensorFactories.cpp:423.)
+  expert_mask = torch.nn.functional.one_hot(top_k_index, num_classes=self.num_experts)
+[PASS] fused_vs_stock_per_layer: {"max_rel": 0.004326438996940851, "rel_per_layer": [0.00399, 0.00373, 0.00022, 0.00119, 0.00301, 0.00419, 0.00433, 0.00413, 0.00282, 0.00365, 0.00357, 0.00421, 0.00411, 0.00415, 0.00421, 0.00386]}
+[PASS] bitwise_run_to_run: {"logits_equal": true, "routing_equal": true}
+load 10.7 s; forward stock {'s': 2.318, 'tokens_per_s': 1412}, fused {'s': 0.403, 'tokens_per_s': 8119}
+Loading weights:   0%|          | 0/179 [00:00<?, ?it/s]Loading weights:   8%|▊         | 15/179 [00:00<00:01, 90.70it/s]Loading weights:  21%|██        | 37/179 [00:00<00:01, 109.74it/s]Loading weights:  33%|███▎      | 59/179 [00:00<00:01, 114.04it/s]Loading weights:  44%|████▍     | 79/179 [00:00<00:00, 136.94it/s]Loading weights:  53%|█████▎    | 94/179 [00:00<00:00, 110.17it/s]Loading weights:  64%|██████▎   | 114/179 [00:00<00:00, 115.12it/s]Loading weights:  76%|███████▌  | 136/179 [00:01<00:00, 122.19it/s]Loading weights:  83%|████████▎ | 149/179 [00:01<00:00, 123.84it/s]Loading weights:  94%|█████████▍| 169/179 [00:01<00:00, 126.14it/s]Loading weights: 100%|██████████| 179/179 [00:01<00:00, 123.66it/s]
+Loading weights:   0%|          | 0/179 [00:00<?, ?it/s]Loading weights:   2%|▏         | 4/179 [00:00<00:06, 27.93it/s]E1116 06:21:08.628433 851350 ../torch_npu/csrc/core/npu/NPUCachingAllocator.cpp:1332] NPU out of memory. Tried to allocate 258.00 MiB (NPU 5; 60.96 GiB total capacity; 1.00 GiB already allocated; 1.00 GiB current active; 8.70 MiB free; 1.04 GiB reserved in total by PyTorch).If reserved memory is >> allocated memory try setting max_split_size_mb to avoid fragmentation.
+Loading weights:   4%|▍         | 7/179 [00:01<00:47,  3.62it/s]Loading weights:   8%|▊         | 14/179 [00:01<00:20,  8.23it/s]
+Traceback (most recent call last):
+  File "/home/dylan/moe-reliability-ascend/scripts/fault_m0.py", line 337, in <module>
+    main()
+  File "/home/dylan/moe-reliability-ascend/scripts/fault_m0.py", line 263, in main
+    m = load(torch.bfloat16, torch.device(f"npu:{start}"), devices=group)
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/dylan/moe-reliability-ascend/scripts/fault_m0.py", line 161, in load
+    return load_causal_lm(args.model, dtype, devices=devices or [device.index or 0])
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/dylan/moe-reliability-ascend/src/moe_reliability/faults/devices.py", line 43, in load_causal_lm
+    model = AutoModelForCausalLM.from_pretrained(model_id, device_map="balanced", max_memory=max_memory, **common)
+            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/dylan/moe-reliability-ascend/.venv/lib/python3.12/site-packages/transformers/models/auto/auto_factory.py", line 387, in from_pretrained
+    return model_class.from_pretrained(
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/dylan/moe-reliability-ascend/.venv/lib/python3.12/site-packages/transformers/modeling_utils.py", line 4135, in from_pretrained
+    loading_info, disk_offload_index = cls._load_pretrained_model(model, state_dict, checkpoint_files, load_config)
+                                       ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/dylan/moe-reliability-ascend/.venv/lib/python3.12/site-packages/transformers/modeling_utils.py", line 4255, in _load_pretrained_model
+    loading_info, disk_offload_index = convert_and_load_state_dict_in_model(
+                                       ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/dylan/moe-reliability-ascend/.venv/lib/python3.12/site-packages/transformers/core_model_loading.py", line 1254, in convert_and_load_state_dict_in_model
+    disk_offload_index = offload_and_maybe_resave_param(
+                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/dylan/moe-reliability-ascend/.venv/lib/python3.12/site-packages/transformers/core_model_loading.py", line 956, in offload_and_maybe_resave_param
+    disk_offload_index = offload_weight(param, target_name, disk_offload_folder, disk_offload_index)
+                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/dylan/moe-reliability-ascend/.venv/lib/python3.12/site-packages/transformers/integrations/accelerate.py", line 499, in offload_weight
+    raise ValueError(
+ValueError: The current `device_map` had weights offloaded to the disk, which needed to be re-saved. This is either because the weights are not in `safetensors` format, or because the model uses an internal weight format different than the one saved (i.e. most MoE models). Please provide an `offload_folder` for them in `from_pretrained`.
+[ERROR] 2026-11-16-06:21:10 (PID:851350, Device:4, RankID:-1) ERR99999 UNKNOWN applicaiton exception
+[anode 2026-11-15T22:22:14Z] exit 1

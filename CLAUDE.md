@@ -27,9 +27,10 @@ Rules:
 
 - The coordinator measures; proposers propose. No LLM output reaches a shell or a keep/revert decision.
 - The fixed benchmark command and the accuracy protocol are built only in `trials.py`.
-- `src/fermat_node/failure.py`'s pattern table is still an empty stub (every server failure gets the
-  generic hint `crash`). Fill it from real node logs (spec §9.4, §19 item 5); captured logs go in
-  `tests/fixtures/logs/` with one test per hint.
+- `src/fermat_node/failure.py` classifies the whole server log of an instance. Every pattern comes from
+  a real node log captured in `tests/fixtures/logs/` with its own test; unmatched failures get `crash`.
+  Infra hints (`devices_busy`, `env_broken`) make the trial `infra_failed` (retried, never blamed).
+  Add patterns only with a captured log (`scripts/probe_failures.py` provokes start-up failures on the node).
 - Job commands: `executor/base.py:job_command` prepends `src/` to PYTHONPATH (never replace it: CANN's
   pyACL lives there) and keeps `~/` expandable; everything else is shell-quoted.
 
@@ -39,4 +40,5 @@ parse (`median_*` for p50); `/health` then `/v1/models` is a reliable readiness 
 the distribution name is `vllm-ascend`; vLLM's parser is built in-process with
 `vllm.entrypoints.openai.cli_args.make_arg_parser`; env registries are `vllm.envs.environment_variables`
 and `vllm_ascend.envs.env_variables`; OLMoE-1B-7B-0924 has no chat template (accuracy falls back to
-completions with a two-shot prompt and a stop sequence).
+completions with a two-shot prompt and a stop sequence); an idle 910B3 reports 60.6 of 60.96 GiB free
+at vLLM start-up.

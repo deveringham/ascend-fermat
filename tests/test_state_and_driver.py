@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from conftest import ROOT, make_cfg, open_synthetic
+from conftest import FIX, ROOT, make_cfg, open_synthetic
 from fermat import trials as T
 from fermat.executor.base import JobStatus
 from fermat.executor.fake import FakeExecutor
@@ -165,4 +165,17 @@ def test_driver_server_failure_recorded(tmp_path):
     r = _run_driver(tmp_path, spec)
     a = r["arms"][0]
     assert r["status"] == "partial" and a["status"] == "server_failed"
-    assert "out of memory" in a["log_excerpt"] and a["failure_hint"] == "crash"
+    assert "out of memory" in a["log_excerpt"] and a["failure_hint"] == "oom"
+
+
+def test_driver_classifies_root_cause_far_above_the_tail(tmp_path):
+    # A real NNAL-not-sourced failure: the last root-cause line is ~165 lines above the end of the log,
+    # and the vLLM traceback after it is generic. The driver must classify from the whole log.
+    cfg = make_cfg(workload={"num_prompts": 10, "warmup_prompts": 2})
+    spec = T.screen_spec(cfg, "s", "t0004", "c0010", materialize(ConfigDelta()))
+    log = FIX / "logs" / "env_libatb_missing.log"
+    r = _run_driver(tmp_path, spec, {"FAKE_VLLM_FAIL_LOG": str(log)})
+    a = r["arms"][0]
+    assert r["status"] == "infra_failed" and r["infra_reason"] == "env_broken during start-up"
+    assert a["status"] == "server_failed" and a["failure_hint"] == "env_broken"
+    assert a["log_excerpt"].startswith("[fermat: env_broken decided by] ") and "libatb.so" in a["log_excerpt"]

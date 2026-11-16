@@ -48,7 +48,7 @@ class Coordinator:
         self.allow, self.harvest, self.proposer = allowlist, harvest, proposer
         self.llm, self.reference, self.kb = llm_session, reference, kb
         self.python = trial_python or (cfg.node.trial_venv.rstrip("/") + "/bin/python")
-        self.model_name = model_name or Path(cfg.model.path.rstrip("/")).name
+        self.model_name = model_name or cfg.model.display_name
         self.crash_hook = crash_hook or (lambda point: None)
         self.log = log
         self.metric = cfg.objective.primary

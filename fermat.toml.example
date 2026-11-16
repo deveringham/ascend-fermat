@@ -19,6 +19,7 @@ poll_seconds = 20                # how often the coordinator polls anode status
 [model]
 # On the node. Weights live in the HF cache (snapshot directory with config.json).
 path = "/home/dylan/.cache/huggingface/hub/models--deepseek-ai--DeepSeek-V2-Lite-Chat/snapshots/85864749cd611b4353ce1decdb286193298f64c7"
+# name = "deepseek-ai/DeepSeek-V2-Lite-Chat"   # KB identity; default: org/model from an HF snapshot path
 served_name = "model"
 trust_remote_code = true
 family = "deepseek_v2"           # free text used for KB matching

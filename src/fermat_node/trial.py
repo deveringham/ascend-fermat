@@ -133,10 +133,9 @@ class Driver:
         status, secs = srv.wait_ready(spec["startup_timeout_s"])
         ao["startup_s"].append(round(secs, 1))
         if status != "ok":
-            tail = srv.log_tail(80)
             srv.stop()
             self.server = None
-            hint = failure.classify(tail)
+            hint, tail = srv.diagnose()
             if failure.is_infra(hint):
                 self.infra(f"{hint} during start-up")
             ao.update(status=status, failure_hint=hint, log_excerpt=tail)
@@ -158,8 +157,10 @@ class Driver:
                     log_path=os.path.join(self.out, f"bench-{global_idx}.log"), timeout_s=bench_timeout)
                 if parsed is None or parsed["failed"] > 0 or parsed["completed"] < bp["num_prompts"]:
                     if not srv.alive():
-                        tail = srv.log_tail(80)
-                        ao.update(status="server_failed", failure_hint=failure.classify(tail), log_excerpt=tail)
+                        hint, tail = srv.diagnose()
+                        ao.update(status="server_failed", failure_hint=hint, log_excerpt=tail)
+                        if failure.is_infra(hint):
+                            self.infra(f"{hint} during bench")
                     else:
                         ao.update(status="bench_failed",
                                   failure_hint=err or f"completed {parsed and parsed['completed']}, "

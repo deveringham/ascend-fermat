@@ -11,6 +11,8 @@ import time
 import urllib.error
 import urllib.request
 
+from . import failure
+
 
 def tool_path(name: str) -> str:
     """Prefer the executable next to this interpreter (the trial venv), else PATH."""
@@ -138,14 +140,25 @@ class Server:
         self._log.close()
 
     def log_tail(self, n: int = 80) -> str:
+        return "\n".join(self.log_text(256 * 1024).splitlines()[-n:])
+
+    def log_text(self, max_bytes: int = 8 * 1024 * 1024) -> str:
+        """The last `max_bytes` of this instance's log (failure logs are ~30-100 KB)."""
         try:
             with open(self.log_path, "rb") as f:
                 f.seek(0, 2)
-                f.seek(max(0, f.tell() - 256 * 1024))
-                lines = f.read().decode("utf-8", "replace").splitlines()
-            return "\n".join(lines[-n:])
+                f.seek(max(0, f.tell() - max_bytes))
+                return f.read().decode("utf-8", "replace")
         except OSError:
             return ""
+
+    def diagnose(self, tail_lines: int = 80) -> tuple[str, str]:
+        """(failure hint from the whole log, excerpt = log tail, led by the deciding line if not in it)."""
+        hint, line = failure.diagnose(self.log_text())
+        tail = self.log_tail(tail_lines)
+        if line and line not in tail:
+            tail = f"[fermat: {hint} decided by] {line}\n[...]\n{tail}"
+        return hint, tail
 
 
 def wait_devices_clear(devices: list[int], timeout_s: float = 60, poll_s: float = 3) -> bool:

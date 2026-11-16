@@ -7,7 +7,8 @@
 
 Env: FAKE_VLLM_STARTUP (s, default 0.3), FAKE_VLLM_CV (bench noise, default 0.01),
      FAKE_VLLM_DATA (dir with proxy/heldout jsonl; default <cwd>/data/gsm8k),
-     FAKE_VLLM_NO_CHAT=1 (chat endpoint returns 400 like a base model).
+     FAKE_VLLM_NO_CHAT=1 (chat endpoint returns 400 like a base model),
+     FAKE_VLLM_FAIL_LOG=PATH (serve prints that captured log and exits 1).
 """
 
 import json
@@ -48,6 +49,12 @@ def serve(argv):
     print(f"INFO fake vllm serve: config {json.dumps(cfg)}", flush=True)
     bad = surface.failure(cfg)
     time.sleep(float(os.environ.get("FAKE_VLLM_STARTUP", "0.3")))
+    replay = os.environ.get("FAKE_VLLM_FAIL_LOG")
+    if replay:  # replay a captured node log, then die like the real server did
+        with open(replay, encoding="utf-8", errors="replace") as f:
+            sys.stdout.write(f.read())
+        sys.stdout.flush()
+        sys.exit(1)
     if bad:
         print(bad[1], flush=True)
         sys.exit(1)

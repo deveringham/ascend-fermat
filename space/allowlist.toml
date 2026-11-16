@@ -14,6 +14,7 @@
 #             vllm_ascend/ascend_config.py), none (not visible in harvest; cite docs instead)
 #   status    exists: present in harvest of vllm 0.23.0 / vllm-ascend 0.23.0 (2026-11-16),
 #                     effect not yet measured on the node
+#                     (check = none: found by inspecting the installed source instead)
 #             verified: exists AND exercised on the node in M1
 #             unverified: cannot be checked by harvest; documented elsewhere (see source)
 #   source    where the key is documented
@@ -172,17 +173,17 @@ desc = "Bind worker threads to CPU cores near the NPU."
 type = "enum"
 values = ["0", "1", "2"]
 check = "none"
-status = "unverified"
-source = "torch_npu environment variables documentation (task queue / operator dispatch pipelining)"
+status = "exists"
+source = "torch_npu 2.10.0.post4: libtorch_npu.so validates it (\"TASK_QUEUE_ENABLE should be 0, 1 or 2\"); torch_npu environment variables documentation (task queue / operator dispatch pipelining). Inspected on the node 2026-11-16."
 desc = "torch_npu operator dispatch queue: 0 off, 1 on, 2 on with level-2 optimisation."
 
 [env.PYTORCH_NPU_ALLOC_CONF]
 type = "enum"
 values = ["expandable_segments:True", "expandable_segments:False"]
 check = "none"
-status = "unverified"
-source = "torch_npu caching allocator documentation"
-desc = "NPU caching allocator configuration."
+status = "exists"
+source = "vllm_ascend/platform.py (0.23.0) sets PYTORCH_NPU_ALLOC_CONF=expandable_segments:True unless already set; torch_npu NPUAllocatorConfig parses expandable_segments. Inspected on the node 2026-11-16."
+desc = "NPU caching allocator configuration. vllm-ascend already defaults to expandable_segments:True, so only :False changes the stock behaviour."
 
 [env.VLLM_ASCEND_ENABLE_NZ]
 type = "enum"
