@@ -26,10 +26,17 @@ class JobRequest(BaseModel):
 SRC_PATH_PREFIX = 'export PYTHONPATH="$PWD/src${PYTHONPATH:+:$PYTHONPATH}"; '
 
 
-def job_command(req: "JobRequest") -> str:
+def _shell_word(tok: str) -> str:
+    """shlex.quote, except that a leading ~/ still expands to the node user's home."""
     import shlex
 
-    return (SRC_PATH_PREFIX if req.src_on_path else "") + shlex.join(req.argv)
+    if tok.startswith("~/"):
+        return '"$HOME"/' + shlex.quote(tok[2:])
+    return shlex.quote(tok)
+
+
+def job_command(req: "JobRequest") -> str:
+    return (SRC_PATH_PREFIX if req.src_on_path else "") + " ".join(_shell_word(t) for t in req.argv)
 
 
 class JobHandle(BaseModel):

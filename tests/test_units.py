@@ -304,3 +304,11 @@ def test_trial_result_parses_driver_output(tmp_path):
         "versions": {}, "started": "", "ended": "", "complete": True, "infra_reason": None}
     r = TrialResult.model_validate(doc)
     assert r.arm("stock").accuracy.api == "completions"
+
+
+def test_job_command_quoting():
+    from fermat.executor.base import JobRequest, job_command
+
+    cmd = job_command(JobRequest(name="x", argv=["~/venv/bin/python", "-m", "m", "a b", "$(rm -rf /)"]))
+    assert cmd.startswith('export PYTHONPATH="$PWD/src${PYTHONPATH:+:$PYTHONPATH}"; ')
+    assert '"$HOME"/venv/bin/python' in cmd and "'a b'" in cmd and "'$(rm -rf /)'" in cmd

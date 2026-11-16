@@ -90,7 +90,8 @@ class Server:
             if time.monotonic() > deadline:
                 return "startup_timeout", time.monotonic() - self.started_at
             self._tree.update(descendants(self.proc.pid))
-            time.sleep(poll_s)
+            elapsed = time.monotonic() - self.started_at
+            time.sleep(min(poll_s, 1.0) if elapsed < 30 else poll_s)
 
     def alive(self) -> bool:
         return self.proc is not None and self.proc.poll() is None
