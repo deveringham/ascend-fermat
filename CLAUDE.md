@@ -27,8 +27,9 @@ Rules:
 
 - The coordinator measures; proposers propose. No LLM output reaches a shell or a keep/revert decision.
 - The fixed benchmark command and the accuracy protocol are built only in `trials.py`.
-- `src/fermat_node/failure.py`'s pattern table is maintained by the user from real node logs; do not
-  write or extend it. Captured logs go in `tests/fixtures/logs/`.
+- `src/fermat_node/failure.py`'s pattern table is still an empty stub (every server failure gets the
+  generic hint `crash`). Fill it from real node logs (spec §9.4, §19 item 5); captured logs go in
+  `tests/fixtures/logs/` with one test per hint.
 - Job commands: `executor/base.py:job_command` prepends `src/` to PYTHONPATH (never replace it: CANN's
   pyACL lives there) and keeps `~/` expandable; everything else is shell-quoted.
 

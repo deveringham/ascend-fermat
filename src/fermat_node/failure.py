@@ -1,8 +1,8 @@
 """Failure hints from server logs (spec §9.4).
 
-STUB: the pattern table is intentionally empty and must be written by the
-maintainer from real node logs (spec §19 item 5). Until then every server
-failure gets the generic hint "crash", which counts against the candidate.
+STUB: the pattern table is still empty; it is to be filled in from real node
+logs (spec §19 item 5). Until then every server failure gets the generic hint
+"crash", which counts against the candidate.
 """
 
 from __future__ import annotations
