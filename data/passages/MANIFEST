@@ -1,0 +1,5 @@
+# WikiText-2 raw test (4358 lines), Salesforce/wikitext parquet export (CC BY-SA 3.0)
+# source parquet sha256 5f1bea067869d04849c0f975a2b29c4ff47d867f484f5010ea5e861eab246d91
+# selection: paragraphs of 600-1400 chars, not headings (855); sorted(random.Random(0).sample(range(n), 64)); prefix = text up to the last space before char 300
+# format: sha256  file   (checked by tests)
+e3990adc8ebaac1b0085dcf9db4819d58f88e64733519fd40b5fb033dfd86c36  passages.jsonl

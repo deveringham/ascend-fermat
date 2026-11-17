@@ -1,0 +1,6 @@
+# HellaSwag validation (10042 rows), Rowan/hellaswag parquet export (MIT)
+# source parquet sha256 899813071e1e95efafec90f856e1987d2150fa4d020fc005df6962c259f660cd
+# selection: random.Random(0).sample(range(10042), 1000): [:200] proxy, [200:] heldout
+# format: sha256  file   (checked by tests)
+ac6a91517eafaa86dafd209604271919bc521359af45e8b9e8950855f2f48b3d  proxy.jsonl
+d1ab706b41daf3dda839b2ac78a76794c53272b33e1ce591e7aa9a1567723de8  heldout.jsonl

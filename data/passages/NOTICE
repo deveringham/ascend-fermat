@@ -1,0 +1,4 @@
+WikiText-2 (Merity et al., 2016), raw test split, CC BY-SA 3.0
+(creativecommons.org/licenses/by-sa/3.0/). Text from Wikipedia articles; see the WikiText
+release for attribution. Fetched from the Hugging Face dataset Salesforce/wikitext
+(config wikitext-2-raw-v1) by scripts/vendor_accuracy_data.py; paragraphs used unmodified.
