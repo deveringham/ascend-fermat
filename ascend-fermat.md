@@ -105,7 +105,7 @@ frameworks other than vLLM + vllm-ascend, any web UI.
  │  ├ state store (session dir)         │ ─────────▶ │  fermat_node.trial (stdlib)    │
  │  ├ phase machine / budgets           │  run -t    │   ├ vllm serve <candidate>     │
  │  ├ proposers: llm | random | tpe     │  --snapshot│   ├ vllm bench serve (fixed)   │
- │  │   └ LLM roles: planner, critic,   │  --npus-any│   ├ accuracy client (GSM8K)    │
+ │  │   └ LLM roles: planner, critic,   │  --npus-any│   ├ accuracy client + probes   │
  │  │     analyst  (fresh calls)        │  --port    │   ├ profile summary (optional) │
  │  ├ policy gate + feasibility check   │  --max-time│   └ result.json                │
  │  ├ executor (anode wrapper)          │ ◀───────── │  runs/<session>/trials/<id>/   │
@@ -152,13 +152,15 @@ ascend-fermat/
 │  ├─ trial.py               # trial driver (§9.3)
 │  ├─ server.py              # start/health/stop vllm serve
 │  ├─ bench.py               # run + parse vllm bench serve
-│  ├─ accuracy.py            # GSM8K client + scorer, reference outputs
+│  ├─ accuracy.py            # task scorers (HellaSwag, GSM8K), logprob probes, reference outputs
 │  ├─ profile.py             # profiler summary (milestone M4)
 │  ├─ harvest.py             # dump versions, CLI args, env registries (§10.1)
 │  └─ failure.py             # log pattern classifier (§9.4)
 ├─ space/allowlist.toml      # reviewed search space (§10.2)
 ├─ knowledge/ascend-notes.md # curated domain notes injected into prompts
 ├─ data/gsm8k/{proxy.jsonl,heldout.jsonl,refprompts.jsonl,MANIFEST}  # frozen, vendored (MIT)
+├─ data/hellaswag/{proxy.jsonl,heldout.jsonl,MANIFEST,NOTICE}         # frozen, vendored (MIT)
+├─ data/passages/{passages.jsonl,MANIFEST,NOTICE}  # WikiText-2 paragraphs for logprob probes (CC BY-SA 3.0)
 ├─ kb/experiences.jsonl      # knowledge base, git-tracked (§14)
 ├─ tests/                    # §17
 └─ runs/                     # session data (git-ignored, anode-excluded)
@@ -209,11 +211,18 @@ slo_p99_ttft_ms = 0
 
 [accuracy]
 policy = "lossless"              # lossless (default) | lossy (§11.3)
-proxy_size = 200                 # questions from data/gsm8k/proxy.jsonl
+task = "hellaswag"               # hellaswag (any model) | gsm8k (chat models) (§11.3)
+proxy_size = 200                 # items from data/<task>/proxy.jsonl
 heldout_size = 800
 max_drop_points = 2.0            # gate threshold vs stock, percentage points
 concurrency = 16                 # fixed for all accuracy runs
-max_tokens = 512
+max_tokens = 512                 # gsm8k generations
+logprob = true                   # logprob probes vs stock (§11.3)
+logprob_passages = 64
+logprob_decode_tokens = 64
+max_nll_increase = 0.02          # floor, nats per prefill token
+max_decode_delta = 0.10          # floor, mean |delta logprob| on decode tokens shared with stock
+logprob_noise_mult = 3.0         # thresholds are max(floor, mult x stock-vs-stock)
 
 [measure]
 benches_per_server = 2
@@ -392,16 +401,16 @@ CYCLE = PLAN → REVIEW → GATE → SCREEN → CONFIRM → DECIDE → LEARN
 |---|---|---|
 | INIT | validate config, `fermat doctor` checks (§13), print the cost statement and require confirmation (`--yes` skips the prompt) | ok / abort |
 | HARVEST | reuse `harvest.json` if one exists for the same versions; else run the harvest job (§10.1); check allowlist keys exist in the installed version (missing keys are disabled with a warning) | ok |
-| BASELINE | one `baseline` trial: stock config, 3 server instances × `benches_per_server` benches, proxy **and** held-out accuracy, reference outputs (§11.3). If the stock server fails to start, stop with `stop_reason = "baseline_failed"` (stage A has no enablement phase) | stock metrics stored |
+| BASELINE | one `baseline` trial: stock config, 3 server instances × `benches_per_server` benches, proxy **and** held-out accuracy, reference outputs, logprob probes on every instance (§11.3). If the stock server fails to start, stop with `stop_reason = "baseline_failed"` (stage A has no enablement phase) | stock metrics stored |
 | PROFILE | optional (milestone M4, `--profile`): one `profile` trial of the incumbent; summary stored for the planner | ok / skipped |
 | PLAN | the proposer returns up to `candidates_per_cycle` ChangeSets (§12) | ≥1 candidate, or stop (`proposer_exhausted`) |
 | REVIEW | LLM proposer only, if `llm.critic`: critic approves or vetoes each candidate | approved list |
 | GATE | policy validation (§10.2), materialisation, de-duplication against all previously evaluated effective configs, feasibility estimate (§10.3). Rejections with reasons are recorded and shown to the planner next cycle | gated list (may be empty → next cycle) |
 | SCREEN | screening batch(es): one `screen` trial per candidate plus one control trial of the incumbent **in the same batch**, run in parallel up to `max_parallel` and free devices (§11.2) | screened gains |
-| CONFIRM | for up to `advance_top` candidates with screening gain ≥ `screen_advance_threshold`, in descending order: one `confirm` trial each (serial), ABBA incumbent vs candidate, proxy accuracy + degeneracy check on the candidate | measured gains + CIs |
+| CONFIRM | for up to `advance_top` candidates with screening gain ≥ `screen_advance_threshold`, in descending order: one `confirm` trial each (serial), ABBA incumbent vs candidate, proxy accuracy + logprob probes + degeneracy check on the candidate | measured gains + CIs |
 | DECIDE | deterministic rule (§11.4) → `keep` (becomes incumbent), `reject`, or `inconclusive` | |
 | LEARN | analyst role (LLM proposer) or template text (others) writes an outcome summary and lesson per evaluated candidate; KB records staged | next cycle or stop |
-| FINALIZE | `final` trial: ABBA stock vs incumbent with held-out accuracy | final numbers |
+| FINALIZE | `final` trial: ABBA stock vs incumbent with held-out accuracy and logprob probes | final numbers |
 | SWEEP | optional (`--sweep`): concurrency ladder `[1, 4, 16, 32, 64, 128]` (capped by `max-num-seqs`) for stock and incumbent | table |
 | REPORT | write report, commit staged KB records to `kb/experiences.jsonl` | DONE |
 
@@ -484,7 +493,9 @@ For each server instance in the arm order (e.g. ABBA → A, B, B, A):
    (§11.0); parse the saved result JSON into `BenchRun`. A bench with
    `failed > 0` or `completed < num_prompts` → `bench_failed`.
 6. If this is the arm's first instance and the plan requests accuracy: run the
-   reference prompts (degeneracy check) and the GSM8K questions (§11.3).
+   reference prompts (degeneracy check), the logprob probes and the task items
+   (§11.3). In the baseline, the logprob probes also run on every later stock
+   instance (`logprob_all_instances`), for the stock-vs-stock noise.
 7. Stop the server: SIGINT the group, wait 30 s, SIGTERM, 10 s, SIGKILL; wait
    until the devices show no process from this job (max 60 s) before starting
    the next instance.
@@ -666,33 +677,85 @@ below the recommendation.
 
 ### 11.3 Accuracy gate and output checks (lossless policy)
 
-Data (vendored, frozen, checksummed in `data/gsm8k/MANIFEST`):
-`proxy.jsonl` (200 GSM8K test questions, fixed seed selection), `heldout.jsonl`
-(800 disjoint test questions), `refprompts.jsonl` (16 short varied prompts).
+The objective is serving efficiency; accuracy is a guardrail, never part of the
+score. The benchmark (§11.0) sends random tokens and never reads the output, so
+without this gate a configuration that is fast because it computes wrongly
+would win. Every change must leave the model's outputs as good as stock's.
 
-- **Protocol:** chat completions against the running server, temperature 0,
-  `max_tokens` from config, fixed concurrency `accuracy.concurrency`, prompt:
-  the question followed by an instruction to reason step by step and end with
+Data (vendored, frozen, checksummed in each directory's `MANIFEST`, written by
+`scripts/vendor_gsm8k.py` and `scripts/vendor_accuracy_data.py`):
+`data/hellaswag/` (200 proxy + 800 held-out HellaSwag validation items, fixed
+seed selection, lm-evaluation-harness preprocessing), `data/gsm8k/` (200 proxy
++ 800 held-out GSM8K test questions; `refprompts.jsonl`, 16 short varied
+prompts), `data/passages/passages.jsonl` (64 WikiText-2 test paragraphs of
+600-1400 characters, each with a decode prefix of at most 300 characters).
+
+**Task accuracy** (`accuracy.task`):
+
+- `hellaswag` (default; works for base and chat models): each choice is sent
+  as context + " " + choice to `/v1/completions` with `echo: true`,
+  `max_tokens: 0`, `logprobs: 1`; its score is the summed logprob of the tokens
+  starting at or after the end of the context, divided by the choice's length
+  in characters (acc_norm). The highest score is the answer. Four prompt-only
+  requests per item at concurrency `accuracy.concurrency`.
+- `gsm8k` (chat models; base models score too low to measure a drop): chat
+  completions, temperature 0, `max_tokens` from config, prompt: the question
+  followed by an instruction to reason step by step and end with
   `#### <number>`. Score: the last number after `####` (fallback: last number in
-  the text), compared numerically to the reference answer.
+  the text), compared numerically to the reference answer. A model without a
+  chat template falls back to completions with a fixed two-shot prompt.
+
+**Logprob probes** (`accuracy.logprob`, default on), compared with the stock
+baseline's on the same server version:
+
+- *Prefill:* each passage scored prompt-only (`echo`, `max_tokens: 0`): the
+  logprob of every token after the first.
+- *Decode:* a greedy continuation (temperature 0, `ignore_eos`,
+  `logprob_decode_tokens` tokens, no stop) of each passage's prefix with the
+  chosen tokens' logprobs, all passages sent at concurrency
+  `accuracy.concurrency`, so that decode runs batched and through the captured
+  graphs, where most tunables act.
+- *Metrics* (candidate vs stock, `stats.logprob_compare`): `nll_increase`, the
+  mean over all prefill tokens of stock logprob − candidate logprob (nats per
+  token; positive = the candidate finds the text less likely); `decode_mean_abs`,
+  the mean |Δ logprob| over the decode tokens up to the first token where the two
+  greedy continuations differ; `decode_shared`, that common prefix's share.
+  Passages whose prefill token counts differ are skipped and counted.
+- *Noise:* the baseline runs the probes on each of its stock instances; the
+  same metrics of every later instance against the first give the
+  stock-vs-stock noise.
+- *Gate:* fail if `nll_increase > max(max_nll_increase, logprob_noise_mult ×
+  |stock noise|)`, or `decode_mean_abs > max(max_decode_delta, logprob_noise_mult
+  × stock noise)`, or no decode token agrees with stock at all, or a probe
+  request failed after one retry. Legitimate numerical changes (different
+  kernels or weight layouts) move logprobs by a few hundredths of a nat and
+  make greedy continuations part at near-ties; broken numerics shift them by
+  tenths and part at once. The floors are provisional until calibrated on the
+  node; reports print every metric for that purpose.
+
+**Checks and gate:**
+
 - **Degeneracy check** (every confirm/final candidate): the 16 reference
   prompts at temperature 0, 64 tokens. Fail as `degenerate_output` if any
   completion is empty, or if more than half of the completions consist of one
   repeated token. Also record the exact-match fraction against the stock
   outputs (informational only: numerics may legitimately change greedy text).
-- **Gate:** compare the candidate's per-question correctness on the proxy set
+- **Gate:** compare the candidate's per-item correctness on the proxy set
   with **the stock baseline's** (never the incumbent's, so small losses cannot
-  accumulate across keeps). With `b` = questions stock got right and candidate
-  wrong, `c` = the reverse, `N` = questions: fail if `100 × (b − c) / N >
+  accumulate across keeps). With `b` = items stock got right and candidate
+  wrong, `c` = the reverse, `N` = items: fail if `100 × (b − c) / N >
   max_drop_points`, or if `b > c` and the exact two-sided binomial (McNemar)
-  test on `b` vs `c` gives p < 0.05.
-- FINALIZE repeats the gate on the held-out set for the final incumbent; a
-  failure there is reported prominently and the report recommends the last
-  incumbent that passed (all incumbents' configs are kept).
+  test on `b` vs `c` gives p < 0.05. The candidate also fails if the logprob
+  probes fail. Both results are recorded in `accuracy_detail` (`task_passed`,
+  `logprob`, `passed`).
+- FINALIZE repeats the gate on the held-out set (and the logprob probes) for
+  the final incumbent; a failure there is reported prominently and the report
+  recommends the last incumbent that passed (all incumbents' configs are kept).
 
 **Lossy policy** (`accuracy.policy = "lossy"`, opt-in, not used in the MVP
 demo): allowlist entries marked `lossy` become available, and the gate becomes
-"accuracy drop ≤ `max_drop_points`" without the significance test. Reports
+"accuracy drop ≤ `max_drop_points`" without the significance test; the logprob
+probes are recorded but do not gate (quantisation moves logprobs by design). Reports
 label lossy sessions in their title.
 
 ### 11.4 Confirmation statistics and the keep rule (`fermat/measure/`)
@@ -843,7 +906,7 @@ digest is stored (hash in the LLM call record, full text in `llm/`).
 | Command | Function |
 |---|---|
 | `fermat init` | write `fermat.toml` from the example; check `.anode/` exists |
-| `fermat doctor [-c fermat.toml]` | anode ≥ 0.2.0 present and `anode doctor` passes; node reachable; trial venv has vllm and vllm-ascend; anode `venv` key matches `trial_venv`; model path exists with config.json; `data/gsm8k` checksums; `data_root` and `.fermat-outbox` handling in `.anode/exclude` correct; LLM provider reachable with a trivial structured call (skippable with `--no-llm`) |
+| `fermat doctor [-c fermat.toml]` | anode ≥ 0.2.0 present and `anode doctor` passes; node reachable; trial venv has vllm and vllm-ascend; anode `venv` key matches `trial_venv`; model path exists with config.json; `data/{gsm8k,hellaswag,passages}` checksums; `data_root` and `.fermat-outbox` handling in `.anode/exclude` correct; LLM provider reachable with a trivial structured call (skippable with `--no-llm`) |
 | `fermat setup-venv` | §9.5 |
 | `fermat harvest` | §10.1; prints a diff of allowlist keys vs installed options |
 | `fermat noise` | §11.1 |
@@ -943,7 +1006,7 @@ Pydantic models round-trip; config validation errors; policy gate (allowed,
 out of bounds, forbidden keys, lossy under lossless, string sanitisation,
 nested JSON keys); materialisation of delta chains and de-duplication;
 feasibility on the three vendored model configs; bench result parsing from
-fixture JSON; GSM8K answer extraction and McNemar gate (hand-computed cases);
+fixture JSON; GSM8K answer extraction, HellaSwag scoring, McNemar and logprob gates (hand-computed cases);
 bootstrap CI determinism; keep/reject/inconclusive table-driven tests; failure
 pattern classifier on log fixtures; digest truncation order and size bound; KB
 admission and retrieval levels; state atomic writes and resume reconciliation

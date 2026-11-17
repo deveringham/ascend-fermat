@@ -160,7 +160,8 @@ def cmd_doctor(a) -> int:
         venv = acfg.get("venv", "")
         good &= _check(_same_path(venv, cfg.node.trial_venv), "anode venv key matches node.trial_venv",
                        f"anode venv = {venv!r}, trial_venv = {cfg.node.trial_venv!r}")
-    good &= _check(*_manifest_ok(code / "data" / "gsm8k"))
+    for sub in DATA_DIRS:
+        good &= _check(*_manifest_ok(code / "data" / sub))
     good &= _check(*_exclude_ok(code, cfg))
     print("node:")
     probe = ("import importlib.metadata as m, os, sys\n"
@@ -195,10 +196,14 @@ def _same_path(a: str, b: str) -> bool:
     return norm(a) == norm(b)
 
 
+DATA_DIRS = ("gsm8k", "hellaswag", "passages")  # vendored accuracy data (§11.3)
+
+
 def _manifest_ok(d: Path) -> tuple[bool, str, str]:
     m = d / "MANIFEST"
+    label = f"data/{d.name} checksums"
     if not m.exists():
-        return False, "data/gsm8k checksums", "MANIFEST missing"
+        return False, label, "MANIFEST missing"
     bad = []
     for line in m.read_text().splitlines():
         if not line.strip() or line.startswith("#"):
@@ -207,7 +212,7 @@ def _manifest_ok(d: Path) -> tuple[bool, str, str]:
         f = d / name
         if not f.exists() or hashlib.sha256(f.read_bytes()).hexdigest() != sha:
             bad.append(name)
-    return (not bad), "data/gsm8k checksums", ("mismatch: " + ", ".join(bad)) if bad else "match"
+    return (not bad), label, ("mismatch: " + ", ".join(bad)) if bad else "match"
 
 
 def _exclude_ok(code: Path, cfg: Config) -> tuple[bool, str, str]:

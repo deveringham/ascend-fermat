@@ -8,9 +8,10 @@ from .config import Config
 from .models import (AccuracyPlan, Arm, BenchPlan, EffectiveConfig, QuestionSet, ServerConfig,
                      TrialSpec, Workload)
 
-PROXY_FILE = "data/gsm8k/proxy.jsonl"
-HELDOUT_FILE = "data/gsm8k/heldout.jsonl"
+TASK_FILES = {"gsm8k": ("data/gsm8k/proxy.jsonl", "data/gsm8k/heldout.jsonl"),
+              "hellaswag": ("data/hellaswag/proxy.jsonl", "data/hellaswag/heldout.jsonl")}
 REFPROMPTS_FILE = "data/gsm8k/refprompts.jsonl"
+PASSAGES_FILE = "data/passages/passages.jsonl"
 
 
 def tp_of(eff: EffectiveConfig, cfg: Config) -> int:
@@ -82,20 +83,27 @@ def _spec(cfg: Config, session_id: str, trial_id: str, kind: str, arms: list[Arm
         model_path=cfg.model.path, served_name=cfg.model.served_name, check_foreign=check_foreign)
 
 
-def _acc(cfg: Config, arms: list[str], sets: list[str]) -> AccuracyPlan:
+def _acc(cfg: Config, arms: list[str], sets: list[str], *, logprob: bool = True,
+         all_instances: bool = False) -> AccuracyPlan:
+    a = cfg.accuracy
+    proxy, heldout = TASK_FILES[a.task]
     qs = []
     if "proxy" in sets:
-        qs.append(QuestionSet(name="proxy", file=PROXY_FILE, n=cfg.accuracy.proxy_size))
+        qs.append(QuestionSet(name="proxy", file=proxy, n=a.proxy_size))
     if "heldout" in sets:
-        qs.append(QuestionSet(name="heldout", file=HELDOUT_FILE, n=cfg.accuracy.heldout_size))
-    return AccuracyPlan(arms=arms, sets=qs, refprompts_file=REFPROMPTS_FILE,
-                        concurrency=cfg.accuracy.concurrency, max_tokens=cfg.accuracy.max_tokens)
+        qs.append(QuestionSet(name="heldout", file=heldout, n=a.heldout_size))
+    probes = a.logprob and logprob
+    return AccuracyPlan(arms=arms, task=a.task, sets=qs, refprompts_file=REFPROMPTS_FILE,
+                        concurrency=a.concurrency, max_tokens=a.max_tokens,
+                        logprob_file=PASSAGES_FILE if probes else None, logprob_n=a.logprob_passages,
+                        logprob_decode_tokens=a.logprob_decode_tokens,
+                        logprob_all_instances=probes and all_instances)
 
 
 def baseline_spec(cfg: Config, sid: str, tid: str, stock: EffectiveConfig) -> TrialSpec:
     arm = Arm(label="stock", server=server_config(stock, cfg), order=[0, 1, 2])
     return _spec(cfg, sid, tid, "baseline", [arm], num_prompts=cfg.workload.num_prompts,
-                 benches=cfg.measure.benches_per_server, accuracy=_acc(cfg, ["stock"], ["proxy", "heldout"]))
+                 benches=cfg.measure.benches_per_server, accuracy=_acc(cfg, ["stock"], ["proxy", "heldout"], all_instances=True))
 
 
 def screen_spec(cfg: Config, sid: str, tid: str, label: str, eff: EffectiveConfig) -> TrialSpec:
@@ -141,4 +149,8 @@ def estimate_seconds(spec: TrialSpec, *, startup_s: float = 300.0, out_tok_s: fl
     if spec.accuracy:
         nq = sum(q.n for q in spec.accuracy.sets)
         acc = nq * acc_s_per_q * 16 / max(1, spec.accuracy.concurrency) + 60
+        if spec.accuracy.logprob_file:  # probes: prompt-only passages + short batched decodes
+            probe = 30 + 0.5 * spec.accuracy.logprob_n
+            reps = max(len(a.order) for a in spec.arms) if spec.accuracy.logprob_all_instances else 1
+            acc += probe * reps
     return spec.n_instances() * per_instance + acc * len(spec.accuracy.arms if spec.accuracy else [])

@@ -1,8 +1,18 @@
-"""GSM8K accuracy client and degeneracy check (spec §11.3). Stdlib only.
+"""Accuracy client: task scoring, logprob probes, degeneracy check (spec §11.3). Stdlib only.
 
-Chat completions at temperature 0. Base models without a chat template make
-the chat endpoint return HTTP 400; the client then switches to plain
-completions for the whole run and records which API was used.
+Tasks:
+  * hellaswag (default): multiple choice scored by log-likelihood. Each choice is sent as
+    context + " " + choice to /v1/completions with echo, max_tokens 0 and logprobs; its score
+    is the summed logprob of the tokens after the context divided by the choice's length in
+    characters (acc_norm). Works for base and chat models alike.
+  * gsm8k: chat completions at temperature 0. Base models without a chat template make the chat
+    endpoint return HTTP 400; the client then switches to plain completions with a two-shot
+    prompt for the whole run and records which API was used.
+
+Logprob probes (compared with the stock server's by the coordinator):
+  * prefill: the logprob of every token of each passage (echo, max_tokens 0).
+  * decode: a greedy continuation of each passage's prefix with the chosen tokens' logprobs,
+    sent at the accuracy concurrency so that decode runs batched (and through the graphs).
 """
 
 from __future__ import annotations
@@ -110,6 +120,22 @@ class Client:
         return ch.get("text") or "", toks
 
 
+    def score(self, prompt: str) -> tuple[list[str], list[float | None], list[int]]:
+        """Prompt-only scoring: (tokens, logprob of each token, its character offset). The
+        first token has no logprob (None)."""
+        body = {"model": self.model, "prompt": prompt, "echo": True, "max_tokens": 0, "logprobs": 1,
+                "temperature": 0}
+        lp = self._post("/v1/completions", body)["choices"][0]["logprobs"]
+        return lp["tokens"], lp["token_logprobs"], lp["text_offset"]
+
+    def generate(self, prompt: str, max_tokens: int) -> tuple[list[str], list[float]]:
+        """Greedy continuation without stop sequences: (tokens, logprob of each chosen token)."""
+        body = {"model": self.model, "prompt": prompt, "max_tokens": max_tokens, "logprobs": 1,
+                "temperature": 0, "ignore_eos": True}
+        lp = self._post("/v1/completions", body)["choices"][0]["logprobs"]
+        return lp["tokens"], [float(x) for x in lp["token_logprobs"]]
+
+
 def run_questions(client: Client, rows: list[dict], *, name: str, concurrency: int, max_tokens: int,
                   completions_path: str | None = None) -> dict:
     """Score a question set; return a SetOutcome dict."""
@@ -156,3 +182,92 @@ def degeneracy(client: Client, prompts: list[dict], max_tokens: int = 64) -> tup
     if repeated > len(prompts) / 2:
         return outputs, True, f"{repeated}/{len(prompts)} completions are one repeated token"
     return outputs, False, None
+
+
+# ------------------------------------------------------------------ multiple choice (hellaswag)
+
+def choice_loglik(client: Client, context: str, choice: str) -> float:
+    """Summed logprob of the choice's tokens after the context (tokens starting at or after the
+    context's end; the separating space belongs to the choice's first token)."""
+    toks, lps, offs = client.score(context + " " + choice)
+    vals = [lp for lp, off in zip(lps, offs) if off >= len(context) and lp is not None]
+    if not vals:
+        raise ValueError("no choice tokens in the scored prompt")
+    return float(sum(vals))
+
+
+def run_choices(client: Client, rows: list[dict], *, name: str, concurrency: int,
+                completions_path: str | None = None) -> dict:
+    """Score a multiple-choice set (acc_norm); return a SetOutcome dict."""
+    t0 = time.monotonic()
+    jobs = [(r, k) for r in rows for k in range(len(r["choices"]))]
+
+    def one(job):
+        r, k = job
+        try:
+            return choice_loglik(client, r["context"], r["choices"][k])
+        except (urllib.error.URLError, OSError, ValueError, KeyError, TypeError):
+            return None
+
+    with ThreadPoolExecutor(max_workers=max(1, concurrency)) as ex:
+        scores = list(ex.map(one, jobs))
+    correct, errors, picks, i = [], 0, [], 0
+    for r in rows:
+        mine = scores[i:i + len(r["choices"])]
+        i += len(r["choices"])
+        if any(x is None for x in mine):
+            errors += 1
+            correct.append(0)
+            picks.append(None)
+            continue
+        norm = [x / max(1, len(c)) for x, c in zip(mine, r["choices"])]
+        pick = max(range(len(norm)), key=lambda k: norm[k])
+        picks.append(pick)
+        correct.append(1 if pick == int(r["label"]) else 0)
+    if completions_path:
+        with open(completions_path, "w", encoding="utf-8") as f:
+            for r, c, p in zip(rows, correct, picks):
+                f.write(json.dumps({"id": r["id"], "correct": c, "pick": p, "label": r["label"]}) + "\n")
+    return {"name": name, "n": len(rows), "ids": [r["id"] for r in rows], "correct": correct,
+            "accuracy": 100.0 * sum(correct) / max(1, len(rows)), "request_errors": errors,
+            "duration_s": time.monotonic() - t0}
+
+
+# ------------------------------------------------------------------ logprob probes
+
+def _r(x: float) -> float:
+    return round(float(x), 5)
+
+
+def run_logprobs(client: Client, passages: list[dict], *, concurrency: int, decode_tokens: int) -> dict:
+    """Prefill and decode logprobs of the passages; return a LogprobOutcome dict."""
+    t0 = time.monotonic()
+
+    def retried(fn):  # a failed probe request fails the gate: give a transient error one retry
+        for attempt in (0, 1):
+            try:
+                return fn()
+            except (urllib.error.URLError, OSError, ValueError, KeyError, TypeError):
+                if attempt:
+                    return None
+                time.sleep(1.0)
+        return None
+
+    def prefill(p):
+        def go():
+            toks, lps, _ = client.score(p["text"])
+            return {"id": p["id"], "tokens": len(toks), "logprobs": [_r(x) for x in lps[1:] if x is not None]}
+        return retried(go)
+
+    def decode(p):
+        def go():
+            toks, lps = client.generate(p["prefix"], decode_tokens)
+            return {"id": p["id"], "tokens": toks, "logprobs": [_r(x) for x in lps]}
+        return retried(go)
+
+    with ThreadPoolExecutor(max_workers=max(1, concurrency)) as ex:
+        pre = list(ex.map(prefill, passages))
+        dec = list(ex.map(decode, passages))
+    errors = sum(1 for x in pre + dec if x is None)
+    return {"prefill": [x for x in pre if x is not None], "decode": [x for x in dec if x is not None],
+            "request_errors": errors, "duration_s": time.monotonic() - t0}

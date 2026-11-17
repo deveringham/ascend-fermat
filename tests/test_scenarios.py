@@ -98,7 +98,27 @@ def test_accuracy_breaking_change_rejected(workdir, harvest):
     c.run()
     r = c.store.load_candidate("c0001")
     assert r.failure_class == "accuracy_failed" and r.decision == "reject"
-    assert r.accuracy_detail["b"] > r.accuracy_detail["c"]
+    assert r.accuracy_detail["b"] > r.accuracy_detail["c"] and r.accuracy_detail["task"] == "hellaswag"
+    lp = r.accuracy_detail["logprob"]  # the logprob probes catch it too, with noise from 2 stock repeats
+    assert not lp["passed"] and lp["nll_increase"] > 0.25 and lp["noise_instances"] == 2
+
+
+def test_logprob_gate_rejects_a_numerics_break(workdir, harvest):
+    """With a lenient task threshold the logprob probes still reject a change that shifts every
+    token's logprob (§11.3)."""
+    cfg = make_cfg(proposer={"kind": "llm"}, budget={"max_cycles": 1, "npu_hours": 20.0},
+                   accuracy={"max_drop_points": 100.0})
+    script = {"planner": [{"analysis": "", "stop_suggestion": None, "candidates": [
+        {"title": "nz", "hypothesis": "h", "predicted_gain_pct": 3, "risk": "low",
+         "changes": [{"key": "env.VLLM_ASCEND_ENABLE_NZ", "value_json": "\"2\""}]}]}]}
+    (workdir / "s.json").write_text(json.dumps(script))
+    cfg.llm.fake_script = str(workdir / "s.json")
+    cfg.measure.screen_advance_threshold = -1.0
+    c, _ = open_synthetic(cfg, workdir, harvest, seed=4)
+    c.run()
+    r = c.store.load_candidate("c0001")
+    assert r.failure_class == "accuracy_failed" and r.decision == "reject"
+    assert any("prefill NLL" in x for x in r.accuracy_detail["logprob"]["reasons"])
 
 
 def test_budget_exhaustion_goes_to_finalize(workdir, harvest):

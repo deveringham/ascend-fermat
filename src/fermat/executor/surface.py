@@ -9,12 +9,16 @@ Planted structure (what scenario tests look for):
     cudagraph_mode FULL with enforce-eager -> config error;
     enable-expert-parallel with tensor-parallel-size 1 -> config error;
     TASK_QUEUE_ENABLE=2 with graph capture on -> graph-capture failure (as measured on the node)
-  * accuracy-breaking: VLLM_ASCEND_ENABLE_NZ=2 flips 10% of answers to wrong
+  * accuracy-breaking: VLLM_ASCEND_ENABLE_NZ=2 flips 10% of answers to wrong and shifts token
+    logprobs by -0.3 nats (decode diverges from stock after 2 tokens)
+  * logprobs: every other config differs from stock by up to +-0.005 nats per token (numerics),
+    and server instances by up to +-0.002 (run-to-run noise)
 """
 
 from __future__ import annotations
 
 import hashlib
+import json
 import math
 import random
 
@@ -100,9 +104,39 @@ def bench_metrics(cfg: dict, *, concurrency: int, num_prompts: int, isl: int, os
 
 def answer_correct(cfg: dict, question_id: str, seed: int = 0) -> bool:
     ok = _u("stock", seed, question_id) < STOCK_ACCURACY
-    if ok and cfg.get("env", {}).get("VLLM_ASCEND_ENABLE_NZ") == "2" and _u("flip", question_id) < 0.10:
+    if ok and _breaks_accuracy(cfg) and _u("flip", question_id) < 0.10:
         ok = False  # only correct answers break
     return ok
+
+
+def _breaks_accuracy(cfg: dict) -> bool:
+    return cfg.get("env", {}).get("VLLM_ASCEND_ENABLE_NZ") == "2"
+
+
+def _cfg_key(cfg: dict) -> str:
+    return json.dumps(cfg, sort_keys=True)
+
+
+def token_logprobs(cfg: dict, passage_id: str, n: int, *, instance: int = 0, seed: int = 0,
+                   kind: str = "prefill") -> list[float]:
+    """Synthetic per-token logprobs of a passage (prefill) or of a greedy continuation (decode)."""
+    key = _cfg_key(cfg)  # identical configs share their numerics; different ones differ slightly
+    out = []
+    for i in range(n):
+        lp = -0.1 - 4.0 * _u("lp", kind, seed, passage_id, i)
+        lp += (_u("inst", instance, kind, passage_id, i) - 0.5) * 0.004
+        lp += (_u("cfg", key, kind, passage_id, i) - 0.5) * 0.005
+        if _breaks_accuracy(cfg):
+            lp -= 0.3
+        out.append(min(0.0, lp))
+    return out
+
+
+def decode_tokens(cfg: dict, passage_id: str, n: int, seed: int = 0) -> list[str]:
+    toks = [f" w{int(_u('tok', seed, passage_id, i) * 1000)}" for i in range(n)]
+    if _breaks_accuracy(cfg):
+        toks = toks[:2] + [f" x{int(_u('bad', passage_id, i) * 1000)}" for i in range(2, n)]
+    return toks
 
 
 def startup_seconds(cfg: dict) -> float:

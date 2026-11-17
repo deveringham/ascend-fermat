@@ -29,6 +29,12 @@ def history_row(r: CandidateRecord) -> str:
     fail = r.failure_class or ""
     if r.failure_hint and r.failure_class not in (None, "ok"):
         fail += f" ({r.failure_hint})"
+    if r.failure_class == "accuracy_failed" and r.accuracy_detail:
+        why = list((r.accuracy_detail.get("logprob") or {}).get("reasons") or [])
+        if r.accuracy_detail.get("task_passed") is False:
+            why.insert(0, f"task drop {r.accuracy_detail.get('drop_points', 0):.1f} points")
+        if why:
+            fail += " (" + "; ".join(why)[:200] + ")"
     if r.stage == "rejected_gate":
         fail = "gate: " + "; ".join(r.gate_reasons)[:200]
     if r.stage == "vetoed":
@@ -58,8 +64,11 @@ def build(*, cfg, versions: dict, stock: Measurement | None, stock_accuracy: dic
         f"Model: {cfg.model.family or 'unknown family'} (moe={cfg.model.moe}, mla={cfg.model.mla}).",
         "## Objective",
         f"maximise {o.primary}; SLOs: p99 TPOT <= {o.slo_p99_tpot_ms or 'none'} ms, "
-        f"p99 TTFT <= {o.slo_p99_ttft_ms or 'none'} ms. Accuracy policy {cfg.accuracy.policy}: GSM8K proxy accuracy "
-        f"may drop at most {cfg.accuracy.max_drop_points} points vs stock (and not significantly). "
+        f"p99 TTFT <= {o.slo_p99_ttft_ms or 'none'} ms. Accuracy policy {cfg.accuracy.policy}: {cfg.accuracy.task} proxy accuracy "
+        f"may drop at most {cfg.accuracy.max_drop_points} points vs stock (and not significantly)"
+        + ("; token logprobs on fixed passages (prefill) and greedy continuations (decode) must stay within "
+           "stock's run-to-run noise or small floors" if cfg.accuracy.logprob and cfg.accuracy.policy == "lossless"
+           else "") + ". "
         f"Keep rule: confirmed gain >= {cfg.measure.min_gain:.1%} with 95% CI lower bound > 0.",
         "## Hardware and versions",
         f"Ascend 910B3 (64 GB HBM), devices {cfg.node.npus}; "

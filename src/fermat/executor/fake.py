@@ -212,6 +212,9 @@ class FakeExecutor:
             if acc and label in acc["arms"] and label not in seen:
                 seen.add(label)
                 ao["accuracy"] = self._accuracy(acc, cfg, wl["seed"])
+            elif acc and label in acc["arms"] and acc.get("logprob_all_instances") and ao.get("accuracy"):
+                ao["accuracy"]["logprob_repeats"].append(
+                    self._logprobs(acc, cfg, wl["seed"], instance=len(ao["accuracy"]["logprob_repeats"]) + 1))
         arms_out = list(out.values())
         status = "ok" if all(a["status"] == "ok" for a in arms_out) else "partial"
         return {"trial_id": spec["trial_id"], "status": status, "arms": arms_out, "benches": benches,
@@ -235,7 +238,23 @@ class FakeExecutor:
                                "accuracy": 100.0 * sum(correct) / max(1, len(rows)), "request_errors": 0,
                                "duration_s": len(rows) * self.acc_s}
         return {"sets": sets, "ref_outputs": [f"ref {i}" for i in range(16)], "degenerate": False,
-                "degenerate_reason": None, "api": "chat"}
+                "degenerate_reason": None, "api": "chat",
+                "logprob": self._logprobs(plan, cfg, seed) if plan.get("logprob_file") else None,
+                "logprob_repeats": []}
+
+    def _logprobs(self, plan: dict, cfg: dict, seed: int, instance: int = 0) -> dict:
+        pre, dec = [], []
+        with open(self.code_root / plan["logprob_file"], encoding="utf-8") as f:
+            rows = [json.loads(line) for line in f if line.strip()][: plan.get("logprob_n", 64)]
+        n_dec = plan.get("logprob_decode_tokens", 64)
+        for r in rows:
+            n = len(r["text"].split())
+            pre.append({"id": r["id"], "tokens": n + 1,
+                        "logprobs": surface.token_logprobs(cfg, r["id"], n, instance=instance, seed=seed)})
+            dec.append({"id": r["id"], "tokens": surface.decode_tokens(cfg, r["id"], n_dec, seed),
+                        "logprobs": surface.token_logprobs(cfg, r["id"], n_dec, instance=instance, seed=seed,
+                                                           kind="decode")})
+        return {"prefill": pre, "decode": dec, "request_errors": 0, "duration_s": 20.0}
 
 
 class RealClockMixin:  # pragma: no cover - convenience for manual experiments

@@ -109,17 +109,22 @@ class Workload(_M):
 
 class QuestionSet(_M):
     name: Literal["proxy", "heldout"]
-    file: str  # relative to the code dir, e.g. data/gsm8k/proxy.jsonl
+    file: str  # relative to the code dir, e.g. data/hellaswag/proxy.jsonl
     n: int
 
 
 class AccuracyPlan(_M):
     arms: list[str]  # labels of arms that run accuracy (on their first instance)
+    task: Literal["hellaswag", "gsm8k"] = "gsm8k"
     sets: list[QuestionSet] = []
     refprompts_file: str | None = "data/gsm8k/refprompts.jsonl"  # degeneracy check
     ref_max_tokens: int = 64
     concurrency: int = 16
-    max_tokens: int = 512
+    max_tokens: int = 512  # gsm8k
+    logprob_file: str | None = None  # passages for the logprob probes; None = no probes
+    logprob_n: int = 64
+    logprob_decode_tokens: int = 64
+    logprob_all_instances: bool = False  # baseline: probes on every instance (stock noise)
 
 
 class BenchPlan(_M):
@@ -187,8 +192,29 @@ class SetOutcome(_M):
     duration_s: float = 0.0
 
 
+class PrefillLogprobs(_M):
+    id: str
+    tokens: int  # prompt tokens, including the first (which has no logprob)
+    logprobs: list[float]
+
+
+class DecodeLogprobs(_M):
+    id: str
+    tokens: list[str]
+    logprobs: list[float]
+
+
+class LogprobOutcome(_M):
+    prefill: list[PrefillLogprobs] = []
+    decode: list[DecodeLogprobs] = []
+    request_errors: int = 0
+    duration_s: float = 0.0
+
+
 class AccuracyOutcome(_M):
     sets: dict[str, SetOutcome] = {}
+    logprob: LogprobOutcome | None = None
+    logprob_repeats: list[LogprobOutcome] = []  # baseline: the other stock instances
     ref_outputs: list[str] | None = None
     degenerate: bool = False
     degenerate_reason: str | None = None

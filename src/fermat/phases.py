@@ -319,12 +319,30 @@ class Coordinator:
             return None
         return stats.measure(rec.result.benches, label, self.metric, arm.server.devices)
 
-    def stock_sets(self) -> dict[str, SetOutcome]:
+    def stock_accuracy(self):
         rec = self.store.load_trial(self.state.stock_trial) if self.state.stock_trial else None
         if rec is None or rec.result is None:
-            return {}
+            return None
         a = rec.result.arm("stock")
-        return dict(a.accuracy.sets) if a and a.accuracy else {}
+        return a.accuracy if a else None
+
+    def stock_sets(self) -> dict[str, SetOutcome]:
+        acc = self.stock_accuracy()
+        return dict(acc.sets) if acc else {}
+
+    def logprob_check(self, arm) -> tuple[bool, dict | None]:
+        """The logprob part of the accuracy gate (§11.3) for an arm's first instance."""
+        a = self.cfg.accuracy
+        if not a.logprob:
+            return True, None
+        stock = self.stock_accuracy()
+        if stock is None or stock.logprob is None:
+            return True, {"skipped": "the baseline has no stock logprobs", "passed": True}
+        if arm is None or arm.accuracy is None or arm.accuracy.logprob is None:
+            return False, {"passed": False, "reasons": ["no logprob result"]}
+        return stats.logprob_gate(stock.logprob, arm.accuracy.logprob, stock_repeats=stock.logprob_repeats,
+                                  max_nll_increase=a.max_nll_increase, max_decode_delta=a.max_decode_delta,
+                                  noise_mult=a.logprob_noise_mult, policy=a.policy)
 
     # ================================================================ phases
 
@@ -653,9 +671,14 @@ class Coordinator:
                                                      max_drop_points=self.cfg.accuracy.max_drop_points,
                                                      policy=self.cfg.accuracy.policy)
                     detail["ref_exact_match"] = self._ref_match(arm)
+                    detail["task"] = self.cfg.accuracy.task
+                    lp_ok, lp = self.logprob_check(arm)
+                    if lp is not None:
+                        detail["logprob"] = lp
+                    detail["task_passed"], detail["passed"] = ok, ok and lp_ok
                     r.accuracy_detail = detail
                     r.accuracy_delta_points = cand_set.accuracy - stock_sets["proxy"].accuracy
-                    if not ok:
+                    if not (ok and lp_ok):
                         r.failure_class = "accuracy_failed"
                 else:
                     r.accuracy_detail = {"passed": False, "reason": "no accuracy result"}
@@ -785,6 +808,11 @@ class Coordinator:
                 ok, detail = stats.accuracy_gate(ss["heldout"], arm.accuracy.sets["heldout"],
                                                  max_drop_points=self.cfg.accuracy.max_drop_points,
                                                  policy=self.cfg.accuracy.policy)
+                lp_ok, lp = self.logprob_check(arm)
+                if lp is not None:
+                    detail["logprob"] = lp
+                detail["task"], detail["task_passed"], detail["passed"] = self.cfg.accuracy.task, ok, ok and lp_ok
+                ok = ok and lp_ok
                 final["heldout_gate"] = detail
                 if not ok:
                     prev = st.incumbent_chain[-2] if len(st.incumbent_chain) > 1 else None

@@ -93,11 +93,19 @@ class ObjectiveCfg(_S):
 
 class AccuracyCfg(_S):
     policy: Literal["lossless", "lossy"] = "lossless"
+    task: Literal["hellaswag", "gsm8k"] = "hellaswag"  # gsm8k suits chat models; hellaswag any model
     proxy_size: int = Field(200, ge=1, le=200)
     heldout_size: int = Field(800, ge=1, le=800)
     max_drop_points: float = Field(2.0, ge=0)
     concurrency: int = Field(16, ge=1)
-    max_tokens: int = Field(512, ge=16)
+    max_tokens: int = Field(512, ge=16)  # gsm8k generations only
+    # Logprob divergence from stock (§11.3). Thresholds: max(floor, noise_mult x stock-vs-stock).
+    logprob: bool = True
+    logprob_passages: int = Field(64, ge=1, le=64)
+    logprob_decode_tokens: int = Field(64, ge=8, le=256)
+    max_nll_increase: float = Field(0.02, ge=0)  # nats per prefill token (~2% perplexity)
+    max_decode_delta: float = Field(0.10, ge=0)  # mean |delta logprob| on the decode tokens shared with stock
+    logprob_noise_mult: float = Field(3.0, ge=1)
 
 
 class MeasureCfg(_S):

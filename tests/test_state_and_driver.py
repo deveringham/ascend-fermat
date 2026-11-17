@@ -146,12 +146,40 @@ def test_driver_confirm_abba_with_accuracy(tmp_path):
     assert [b["position"] for b in r["benches"]] == [0, 0, 1, 1, 2, 2, 3, 3]
     assert [b["arm"] for b in r["benches"][::2]] == ["stock", "c0001", "c0001", "stock"]
     acc = r["arms"][1]["accuracy"]
-    assert acc["sets"]["proxy"]["n"] == 20 and not acc["degenerate"] and acc["api"] == "chat"
+    assert acc["sets"]["proxy"]["n"] == 20 and not acc["degenerate"] and acc["api"] == "completions"
+    assert acc["sets"]["proxy"]["request_errors"] == 0 and acc["sets"]["proxy"]["accuracy"] > 30  # hellaswag
+    lp = acc["logprob"]
+    assert len(lp["prefill"]) == 64 and len(lp["decode"]) == 64 and lp["request_errors"] == 0
+    assert len(lp["decode"][0]["tokens"]) == 64 and lp["prefill"][0]["tokens"] == len(lp["prefill"][0]["logprobs"]) + 1
     assert r["arms"][0]["accuracy"] is None
 
 
+def test_driver_logprob_gate_stock_noise_and_broken_candidate(tmp_path):
+    """Baseline probes every stock instance; a numerically broken candidate fails the gate, a
+    harmless one passes (thresholds from the stock-vs-stock noise, §11.3)."""
+    from fermat.measure import stats
+    from fermat.models import TrialResult
+
+    cfg = make_cfg(accuracy={"proxy_size": 8, "heldout_size": 8},
+                   workload={"num_prompts": 8, "warmup_prompts": 1}, measure={"benches_per_server": 1})
+    base = TrialResult.model_validate(_run_driver(tmp_path, T.baseline_spec(cfg, "s", "t0001", EffectiveConfig())))
+    stock = base.arm("stock").accuracy
+    assert stock.logprob is not None and len(stock.logprob_repeats) == 2
+    kw = dict(stock_repeats=stock.logprob_repeats, max_nll_increase=0.02, max_decode_delta=0.10, noise_mult=3.0)
+    verdicts = {}
+    for tid, env in (("t0002", {"TASK_QUEUE_ENABLE": "1"}), ("t0003", {"VLLM_ASCEND_ENABLE_NZ": "2"})):
+        spec = T.manual_spec(cfg, "s", tid, "confirm", "cand", materialize(ConfigDelta(env=env)), with_accuracy=True)
+        r = TrialResult.model_validate(_run_driver(tmp_path, spec))
+        verdicts[tid] = stats.logprob_gate(stock.logprob, r.arm("cand").accuracy.logprob, **kw)
+    ok, d = verdicts["t0002"]
+    assert ok and d["noise_instances"] == 2 and 0 < d["noise_nll"] < 0.01 and d["decode_shared"] == 1.0
+    ok, d = verdicts["t0003"]
+    assert not ok and d["nll_increase"] > 0.25 and any("prefill NLL" in x for x in d["reasons"])
+
+
 def test_driver_completions_fallback_for_base_models(tmp_path):
-    cfg = make_cfg(accuracy={"proxy_size": 10}, workload={"num_prompts": 10, "warmup_prompts": 2})
+    cfg = make_cfg(accuracy={"proxy_size": 10, "task": "gsm8k", "logprob": False},
+                   workload={"num_prompts": 10, "warmup_prompts": 2})
     spec = T.manual_spec(cfg, "s", "t0002", "screen", "stock", EffectiveConfig(), with_accuracy=True)
     r = _run_driver(tmp_path, spec, {"FAKE_VLLM_NO_CHAT": "1"})
     assert r["arms"][0]["accuracy"]["api"] == "completions"

@@ -27,6 +27,21 @@ def pareto(points: list[tuple[str, float, float]]) -> set[str]:
     return front
 
 
+def _lp_summary(d: dict) -> str:
+    if d.get("skipped"):
+        return d["skipped"]
+
+    def f(x, spec):
+        return "-" if x is None else format(x, spec)
+    s = (f"NLL {f(d.get('nll_increase'), '+.4f')} (≤ {f(d.get('threshold_nll'), '.4f')}), decode abs Δ "
+         f"{f(d.get('decode_mean_abs'), '.4f')} (≤ {f(d.get('threshold_decode'), '.4f')}), decode shared "
+         f"{f(d.get('decode_shared'), '.0%')}, stock noise NLL {f(d.get('noise_nll'), '.4f')} / decode "
+         f"{f(d.get('noise_decode'), '.4f')} → {'PASS' if d.get('passed') else '**FAIL**'}")
+    if d.get("reasons"):
+        s += " (" + "; ".join(d["reasons"]) + ")"
+    return s
+
+
 def write_report(store: SessionStore, cfg, st: SessionState, allow, *, versions: dict) -> Path:
     cands = store.candidates()
     trials = store.trials()
@@ -50,8 +65,12 @@ def write_report(store: SessionStore, cfg, st: SessionState, allow, *, versions:
               f"- chained estimate from confirm trials: {_pct(st.cumulative_gain)}"]
         g = f.get("heldout_gate")
         if g:
-            L.append(f"- held-out accuracy: stock {g['stock_accuracy']:.1f}%, incumbent {g['candidate_accuracy']:.1f}% "
-                     f"(b={g['b']}, c={g['c']}, p={g['p_value']:.3f}) → {'PASS' if g['passed'] else '**FAIL**'}")
+            task_ok = g.get("task_passed", g["passed"])
+            L.append(f"- held-out {g.get('task', 'gsm8k')} accuracy: stock {g['stock_accuracy']:.1f}%, incumbent "
+                     f"{g['candidate_accuracy']:.1f}% (b={g['b']}, c={g['c']}, p={g['p_value']:.3f}) → "
+                     f"{'PASS' if task_ok else '**FAIL**'}")
+            if g.get("logprob"):
+                L.append(f"- logprob probes vs stock: {_lp_summary(g['logprob'])}")
         if f.get("recommendation"):
             L.append(f"- **{f['recommendation']}**")
     else:
@@ -60,7 +79,11 @@ def write_report(store: SessionStore, cfg, st: SessionState, allow, *, versions:
         if st.incumbent:
             L.append(f"- incumbent `{st.incumbent}` (chained confirm estimate {_pct(st.cumulative_gain)}; "
                      "not re-measured in FINALIZE)")
-    L += [f"- accuracy policy: {cfg.accuracy.policy} (max drop {cfg.accuracy.max_drop_points} points vs stock)", ""]
+    a = cfg.accuracy
+    probes = (f"; logprob probes: prefill NLL increase <= max({a.max_nll_increase}, {a.logprob_noise_mult:g} x stock "
+              f"noise) nats/token, decode mean abs Δ logprob <= max({a.max_decode_delta}, {a.logprob_noise_mult:g} x stock noise)"
+              if a.logprob else "")
+    L += [f"- accuracy policy: {a.policy}; task {a.task} (max drop {a.max_drop_points} points vs stock){probes}", ""]
 
     # ------------------------------------------------------------ final config
     inc = effective_of(store, st.incumbent)
@@ -97,6 +120,14 @@ def write_report(store: SessionStore, cfg, st: SessionState, allow, *, versions:
                  f"{_pct(r.screen_gain)} | {_pct(r.gain)} {_ci(r.ci95)} | {acc} | {r.decision or r.stage} | "
                  f"{fail.replace('|', '/')[:200]} |")
     L.append("")
+    probed = [r for r in cands if r.accuracy_detail and r.accuracy_detail.get("logprob")]
+    if probed:
+        L += ["## Accuracy probes (vs stock)", "",
+              "| id | task acc Δ | logprob probes |", "|---|---|---|"]
+        for r in probed:
+            acc = "-" if r.accuracy_delta_points is None else f"{r.accuracy_delta_points:+.1f}"
+            L.append(f"| {r.change.id} | {acc} | {_lp_summary(r.accuracy_detail['logprob'])} |")
+        L.append("")
 
     # ------------------------------------------------------------ calibration
     cal = [(r.change.id, r.change.predicted_gain_pct, r.gain) for r in cands

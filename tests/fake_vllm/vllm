@@ -6,7 +6,8 @@
   vllm bench serve ...         : writes a vLLM-shaped result JSON from the surface
 
 Env: FAKE_VLLM_STARTUP (s, default 0.3), FAKE_VLLM_CV (bench noise, default 0.01),
-     FAKE_VLLM_DATA (dir with proxy/heldout jsonl; default <cwd>/data/gsm8k),
+     FAKE_VLLM_DATA (dir with proxy/heldout jsonl; default <cwd>/data/gsm8k; hellaswag items and
+     logprob passages come from <cwd>/data/hellaswag and <cwd>/data/passages),
      FAKE_VLLM_NO_CHAT=1 (chat endpoint returns 400 like a base model),
      FAKE_VLLM_FAIL_LOG=PATH (serve prints that captured log and exits 1).
 """
@@ -14,6 +15,7 @@ Env: FAKE_VLLM_STARTUP (s, default 0.3), FAKE_VLLM_CV (bench noise, default 0.01
 import json
 import os
 import random
+import re
 import sys
 import time
 import urllib.request
@@ -42,6 +44,24 @@ def load_answers():
     return out
 
 
+def load_jsonl_dir(sub, names):
+    rows = []
+    for name in names:
+        p = os.path.join(os.getcwd(), "data", sub, name)
+        if os.path.exists(p):
+            rows += [json.loads(line) for line in open(p, encoding="utf-8") if line.strip()]
+    return rows
+
+
+def tokenize(text):
+    """Whitespace-attached words: (tokens, character offsets)."""
+    toks, offs = [], []
+    for m in re.finditer(r"\s*\S+", text):
+        toks.append(m.group(0))
+        offs.append(m.start())
+    return toks, offs
+
+
 def serve(argv):
     port = int(opt(argv, "--port", "8000"))
     name = opt(argv, "--served-model-name", "model")
@@ -60,6 +80,25 @@ def serve(argv):
         sys.exit(1)
     answers = load_answers()
     seed = int(opt(argv, "--seed", "0"))
+    hs = load_jsonl_dir("hellaswag", ("proxy.jsonl", "heldout.jsonl"))
+    passages = load_jsonl_dir("passages", ("passages.jsonl",))
+    by_text = {r["text"]: r["id"] for r in passages}
+    by_prefix = {r["prefix"]: r["id"] for r in passages}
+
+    def score(prompt):
+        """echo + max_tokens 0: (tokens, logprobs with None first, offsets)."""
+        toks, offs = tokenize(prompt)
+        if prompt in by_text:  # a logprob passage
+            lps = surface.token_logprobs(cfg, by_text[prompt], len(toks) - 1, instance=os.getpid(), seed=seed)
+            return toks, [None] + lps, offs
+        for r in hs:  # a hellaswag choice
+            if prompt.startswith(r["context"] + " ") and prompt[len(r["context"]) + 1:] in r["choices"]:
+                k = r["choices"].index(prompt[len(r["context"]) + 1:])
+                target = r["label"] if surface.answer_correct(cfg, r["id"], seed) else (r["label"] + 1) % 4
+                lps = [None] + [(-0.5 if k == target else -3.0) if off >= len(r["context"]) else -2.0
+                                for off in offs[1:]]
+                return toks, lps, offs
+        return toks, [None] + [-1.0] * (len(toks) - 1), offs
 
     def reply(prompt):
         for q, (qid, ans) in answers.items():
@@ -106,14 +145,25 @@ def serve(argv):
                     ch["logprobs"] = {"content": [{"token": t} for t in text.split()]}
                 self._send(200, {"choices": [ch]})
             elif self.path == "/v1/completions":
-                text = reply(body["prompt"])
-                ch = {"text": text}
-                if body.get("logprobs"):
-                    ch["logprobs"] = {"tokens": text.split()}
+                prompt = body["prompt"]
+                if body.get("echo") and body.get("max_tokens") == 0:
+                    toks, lps, offs = score(prompt)
+                    ch = {"text": prompt, "logprobs": {"tokens": toks, "token_logprobs": lps, "text_offset": offs}}
+                elif prompt in by_prefix and body.get("logprobs") is not None:  # a decode probe
+                    pid, n = by_prefix[prompt], int(body.get("max_tokens", 16))
+                    toks = surface.decode_tokens(cfg, pid, n, seed)
+                    lps = surface.token_logprobs(cfg, pid, n, instance=os.getpid(), seed=seed, kind="decode")
+                    ch = {"text": "".join(toks), "logprobs": {"tokens": toks, "token_logprobs": lps}}
+                else:
+                    text = reply(prompt)
+                    ch = {"text": text}
+                    if body.get("logprobs"):
+                        ch["logprobs"] = {"tokens": text.split()}
                 self._send(200, {"choices": [ch]})
             else:
                 self._send(404, {})
 
+    ThreadingHTTPServer.request_queue_size = 128  # the default backlog of 5 drops concurrent probes
     srv = ThreadingHTTPServer(("127.0.0.1", port), H)
     print(f"INFO fake vllm listening on {port}", flush=True)
     try:

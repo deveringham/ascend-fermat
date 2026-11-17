@@ -10,7 +10,7 @@ from fermat.config import ConfigError, load
 from fermat.kb import KB, admissible
 from fermat.llm import digest
 from fermat.measure.decide import decide, slo_check
-from fermat.measure.stats import accuracy_gate, binom_two_sided, bootstrap_ci, gain
+from fermat.measure.stats import accuracy_gate, binom_two_sided, bootstrap_ci, gain, logprob_gate
 from fermat.models import (CandidateRecord, ChangeSet, ConfigDelta, EffectiveConfig, Measurement, SetOutcome,
                            TrialResult, TrialSpec)
 from fermat.space import feasibility as feas
@@ -272,6 +272,49 @@ def test_accuracy_gate_cases():
     assert accuracy_gate(stock4, cand4, max_drop_points=2.0, policy="lossy")[0]
 
 
+def _lp(shift=0.0, noise=0.0, seed=0, decode_break=None, errors=0):
+    """A LogprobOutcome over 8 passages x 50 tokens and 8 decodes x 16 tokens."""
+    import random
+
+    from fermat.models import LogprobOutcome
+    rnd = random.Random(seed)
+    base = random.Random(42)
+    pre = []
+    for p in range(8):
+        lps = [-base.uniform(0.1, 4.0) for _ in range(50)]
+        pre.append({"id": f"p{p}", "tokens": 51, "logprobs": [x + shift + rnd.uniform(-noise, noise) for x in lps]})
+    dec = []
+    for p in range(8):
+        toks = [f" t{p}-{i}" for i in range(16)]
+        if decode_break is not None:
+            toks = toks[:decode_break] + [" other"] * (16 - decode_break)
+        lps = [-base.uniform(0.1, 2.0) for _ in range(16)]
+        dec.append({"id": f"p{p}", "tokens": toks, "logprobs": [x + shift + rnd.uniform(-noise, noise) for x in lps]})
+    return LogprobOutcome.model_validate({"prefill": pre, "decode": dec, "request_errors": errors})
+
+
+def test_logprob_gate_cases():
+    ref = _lp()
+    reps = [_lp(noise=0.002, seed=1), _lp(noise=0.002, seed=2)]
+    kw = dict(stock_repeats=reps, max_nll_increase=0.02, max_decode_delta=0.10, noise_mult=3.0)
+    ok, d = logprob_gate(ref, _lp(noise=0.005, seed=3), **kw)  # numerics: small symmetric noise
+    assert ok and d["decode_shared"] == 1.0 and d["noise_instances"] == 2 and d["threshold_nll"] == 0.02
+    ok, d = logprob_gate(ref, _lp(shift=-0.05, seed=4), **kw)  # candidate finds text less likely
+    assert not ok and d["nll_increase"] > 0.04 and any("prefill NLL" in r for r in d["reasons"])
+    assert logprob_gate(ref, _lp(shift=-0.05, seed=4), **kw, policy="lossy")[0]  # recorded only
+    ok, d = logprob_gate(ref, _lp(shift=0.05, seed=5), **kw)  # more likely: not a loss, but decode moved
+    assert d["nll_increase"] < 0 and not any("prefill" in r for r in d["reasons"])
+    ok, d = logprob_gate(ref, _lp(decode_break=0), **kw)  # decode diverges at once everywhere
+    assert not ok and d["decode_shared"] == 0 and "no decode token agrees with stock" in d["reasons"]
+    ok, d = logprob_gate(ref, _lp(decode_break=4), **kw)  # diverging later is legitimate
+    assert ok and d["decode_shared"] == 0.25
+    assert not logprob_gate(ref, _lp(errors=1), **kw)[0]
+    # noisy stock widens the thresholds: 3 x stock-vs-stock
+    noisy = [_lp(shift=-0.01, seed=6)]
+    ok, d = logprob_gate(ref, _lp(shift=-0.025, seed=7), **dict(kw, stock_repeats=noisy))
+    assert ok and abs(d["threshold_nll"] - 0.03) < 1e-9
+
+
 def test_bootstrap_deterministic():
     a, b = [100.0, 101.0], [104.0, 105.5]
     assert bootstrap_ci(a, b, seed=0) == bootstrap_ci(a, b, seed=0)
@@ -371,3 +414,38 @@ def test_job_command_quoting():
     cmd = job_command(JobRequest(name="x", argv=["~/venv/bin/python", "-m", "m", "a b", "$(rm -rf /)"]))
     assert cmd.startswith('export PYTHONPATH="$PWD/src${PYTHONPATH:+:$PYTHONPATH}"; ')
     assert '"$HOME"/venv/bin/python' in cmd and "'a b'" in cmd and "'$(rm -rf /)'" in cmd
+
+
+def test_hellaswag_scoring_counts_only_the_choice_tokens_and_normalises_by_length():
+    import re
+
+    class Stub:
+        def score(self, prompt):
+            toks = [m.group(0) for m in re.finditer(r"\s*\S+", prompt)]
+            offs = [m.start() for m in re.finditer(r"\s*\S+", prompt)]
+            ctx_end = prompt.index("|") + 1
+            # context tokens are very unlikely: they must not decide; "good" words are likely
+            lps = [None] + [(-9.0 if off < ctx_end else (-0.2 if "good" in t else -1.5)) for t, off in zip(toks[1:], offs[1:])]
+            return toks, lps, offs
+
+    rows = [{"id": "h1", "context": "Some context |", "choices": ["bad", "good good good good", "bad bad", "x"],
+             "label": 1},
+            {"id": "h2", "context": "Other |", "choices": ["bad bad bad bad bad", "bad", "good", "bad bad"],
+             "label": 0}]
+    out = accuracy.run_choices(Stub(), rows, name="proxy", concurrency=2)
+    assert out["correct"] == [1, 0] and out["request_errors"] == 0 and out["accuracy"] == 50.0
+
+
+def test_vendored_accuracy_data():
+    from fermat import cli
+    for sub in cli.DATA_DIRS:
+        ok, label, why = cli._manifest_ok(ROOT / "data" / sub)
+        assert ok, (label, why)
+    hs = {n: [json.loads(x) for x in (ROOT / "data" / "hellaswag" / f"{n}.jsonl").read_text().splitlines()]
+          for n in ("proxy", "heldout")}
+    assert len(hs["proxy"]) == 200 and len(hs["heldout"]) == 800
+    assert not {r["id"] for r in hs["proxy"]} & {r["id"] for r in hs["heldout"]}
+    assert all(len(r["choices"]) == 4 and 0 <= r["label"] < 4 and r["context"] == r["context"].strip()
+               for r in hs["proxy"] + hs["heldout"])
+    ps = [json.loads(x) for x in (ROOT / "data" / "passages" / "passages.jsonl").read_text().splitlines()]
+    assert len(ps) == 64 and all(p["text"].startswith(p["prefix"]) and 100 < len(p["prefix"]) <= 300 for p in ps)

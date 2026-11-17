@@ -172,8 +172,12 @@ class Driver:
                 self.result["benches"].append(parsed)
 
         plan = spec.get("accuracy")
-        if plan and idx == 0 and label in plan["arms"]:
-            self.run_accuracy(plan, label, base_url, ao)
+        if plan and label in plan["arms"]:
+            if idx == 0:
+                self.run_accuracy(plan, label, base_url, ao)
+            elif plan.get("logprob_all_instances") and plan.get("logprob_file") and ao.get("accuracy"):
+                # baseline: the stock logprobs of every instance, for the stock-vs-stock noise (§11.3)
+                ao["accuracy"].setdefault("logprob_repeats", []).append(self.run_logprobs(plan, base_url))
         self.stop_server()
 
     def run_accuracy(self, plan: dict, label: str, base_url: str, ao: dict) -> None:
@@ -187,13 +191,27 @@ class Driver:
                 ao.update(status="degenerate_output", failure_hint=why)
                 ao["accuracy"] = dict(acc, api=client.api)
                 return
+        if plan.get("logprob_file"):
+            acc["logprob"] = self.run_logprobs(plan, base_url)
+        task = plan.get("task", "gsm8k")
         for qs in plan.get("sets", []):
             rows = accuracy.load_jsonl(os.path.join(self.code_dir, qs["file"]), qs["n"])
-            acc["sets"][qs["name"]] = accuracy.run_questions(
-                client, rows, name=qs["name"], concurrency=plan["concurrency"], max_tokens=plan["max_tokens"],
-                completions_path=os.path.join(self.out, f"accuracy-{label}-{qs['name']}.jsonl"))
-        acc["api"] = client.api
+            path = os.path.join(self.out, f"accuracy-{label}-{qs['name']}.jsonl")
+            if task == "hellaswag":
+                acc["sets"][qs["name"]] = accuracy.run_choices(
+                    client, rows, name=qs["name"], concurrency=plan["concurrency"], completions_path=path)
+            else:
+                acc["sets"][qs["name"]] = accuracy.run_questions(
+                    client, rows, name=qs["name"], concurrency=plan["concurrency"], max_tokens=plan["max_tokens"],
+                    completions_path=path)
+        acc["api"] = client.api if task == "gsm8k" else "completions"
         ao["accuracy"] = acc
+
+    def run_logprobs(self, plan: dict, base_url: str) -> dict:
+        client = accuracy.Client(base_url, self.spec["served_name"])
+        passages = accuracy.load_jsonl(os.path.join(self.code_dir, plan["logprob_file"]), plan.get("logprob_n"))
+        return accuracy.run_logprobs(client, passages, concurrency=plan["concurrency"],
+                                     decode_tokens=plan.get("logprob_decode_tokens", 64))
 
     def stop_server(self) -> None:
         if self.server is not None:

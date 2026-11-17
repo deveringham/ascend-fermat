@@ -31,6 +31,10 @@ Rules:
   a real node log captured in `tests/fixtures/logs/` with its own test; unmatched failures get `crash`.
   Infra hints (`devices_busy`, `env_broken`) make the trial `infra_failed` (retried, never blamed).
   Add patterns only with a captured log (`scripts/probe_failures.py` provokes start-up failures on the node).
+- Accuracy is a guardrail, not the objective (spec §11.3): a HellaSwag (default) or GSM8K McNemar gate vs
+  stock, plus logprob probes (prefill NLL on WikiText passages, greedy-decode logprob agreement) whose
+  thresholds are max(floor, 3 x stock-vs-stock noise). The floors are provisional until calibrated on the
+  node; vendored data is frozen with MANIFEST checksums (`scripts/vendor_accuracy_data.py`).
 - Job commands: `executor/base.py:job_command` prepends `src/` to PYTHONPATH (never replace it: CANN's
   pyACL lives there) and keeps `~/` expandable; everything else is shell-quoted.
 
@@ -40,5 +44,7 @@ parse (`median_*` for p50); `/health` then `/v1/models` is a reliable readiness 
 the distribution name is `vllm-ascend`; vLLM's parser is built in-process with
 `vllm.entrypoints.openai.cli_args.make_arg_parser`; env registries are `vllm.envs.environment_variables`
 and `vllm_ascend.envs.env_variables`; OLMoE-1B-7B-0924 has no chat template (accuracy falls back to
-completions with a two-shot prompt and a stop sequence); an idle 910B3 reports 60.6 of 60.96 GiB free
-at vLLM start-up.
+completions with a two-shot prompt and a stop sequence) and scores 5.5% on GSM8K that way, too low to
+gate on; an idle 910B3 reports 60.6 of 60.96 GiB free at vLLM start-up. From the vLLM 0.23.0 source (not
+yet exercised live): `/v1/completions` accepts `echo` with `max_tokens: 0` (prompt-only scoring),
+`logprobs`, `prompt_logprobs` and `ignore_eos`, and returns `tokens`, `token_logprobs`, `text_offset`.
