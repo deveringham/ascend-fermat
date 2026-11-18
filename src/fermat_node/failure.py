@@ -47,12 +47,26 @@ PATTERNS: list[tuple[str, re.Pattern[str]]] = [
     # torch_npu caching allocator: "torch.OutOfMemoryError: NPU out of memory. Tried to allocate
     # 258.00 MiB (NPU 0; 60.96 GiB total capacity; ...)" (oom_npu_alloc.log).
     ("oom", re.compile(r"NPU out of memory|torch\.OutOfMemoryError")),
+    # The weights fill the memory budget: "ValueError: No available memory for the cache blocks. Try
+    # increasing `gpu_memory_utilization`" after "Available KV cache memory: -0.34 GiB"
+    # (oom_no_kv_cache_room.log: --gpu-memory-utilization 0.21, OLMoE, 2026-11-17).
+    ("oom", re.compile(r"No available memory for the cache blocks")),
     # Failure inside NPU graph capture (after oom: running out of memory while capturing is an oom).
     # "RuntimeError: Do not support TASK_QUEUE_ENABLE = 2 during NPU graph capture, please export
     # TASK_QUEUE_ENABLE=1/0." raised from torch_npu's NPUGraph.capture_begin, followed by "ERR00007 PTA
     # feature not supported" (graph_capture_task_queue_2.log: candidate env TASK_QUEUE_ENABLE=2, stock
     # graph mode, OLMoE, 2026-11-16).
     ("graph_capture", re.compile(r"during NPU graph capture|\bcapture_begin\(")),
+    # vLLM's argparse rejects the command line (exit 2): "vllm: error: unrecognized arguments:
+    # --no-such-flag" (unsupported_arg_unknown_flag.log) and "vllm serve: error: argument
+    # --kv-cache-dtype: invalid choice: 'bogus'" (unsupported_arg_invalid_choice.log).
+    ("unsupported_arg", re.compile(r"\berror: (?:unrecognized arguments: |argument [^:\s]+: invalid choice: )")),
+    # Engine config validation (pydantic wraps the ValueError/AssertionError): "ValidationError: 1
+    # validation error for SchedulerConfig" then "Value error, max_num_batched_tokens (1024) is smaller
+    # than max_model_len (2048)..." (config_error_batched_tokens.log), or "... for VllmConfig" then
+    # "Assertion failed, Static kernel generation requires npugraph_ex to be enabled."
+    # (config_error_static_kernel.log). The deciding line is the reason, on the line after.
+    ("config_error", re.compile(r"ValidationError: \d+ validation errors? for \w*Config\r?\n(?P<line>[^\n]*)")),
 ]
 
 
@@ -66,7 +80,7 @@ def diagnose(log_text: str) -> tuple[str, str | None]:
     for hint, rx in PATTERNS:
         m = rx.search(log_text)
         if m:
-            return hint, _line_at(log_text, m.start())
+            return hint, _line_at(log_text, m.start("line") if "line" in rx.groupindex else m.start())
     return "crash", None
 
 

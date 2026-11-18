@@ -1,0 +1,20 @@
+/home/dylan/moe-reliability-ascend/.venv/lib/python3.12/site-packages/torch_npu/utils/collect_env.py:58: UserWarning: Warning: The /usr/local/Ascend/cann-9.1.0 owner does not match the current owner.
+  warnings.warn(f"Warning: The {path} owner does not match the current owner.")
+/home/dylan/moe-reliability-ascend/.venv/lib/python3.12/site-packages/torch_npu/utils/collect_env.py:58: UserWarning: Warning: The /usr/local/Ascend/cann-9.1.0/aarch64-linux/ascend_ops_install.info owner does not match the current owner.
+  warnings.warn(f"Warning: The {path} owner does not match the current owner.")
+/home/dylan/moe-reliability-ascend/.venv/lib/python3.12/site-packages/torch_npu/utils/collect_env.py:58: UserWarning: Warning: The /usr/local/Ascend/cann-9.1.0 owner does not match the current owner.
+  warnings.warn(f"Warning: The {path} owner does not match the current owner.")
+/home/dylan/moe-reliability-ascend/.venv/lib/python3.12/site-packages/torch_npu/utils/collect_env.py:58: UserWarning: Warning: The /usr/local/Ascend/cann-9.1.0/aarch64-linux/ascend_ops_install.info owner does not match the current owner.
+  warnings.warn(f"Warning: The {path} owner does not match the current owner.")
+INFO 11-18 02:18:02 [__init__.py:44] Available plugins for group vllm.platform_plugins:
+INFO 11-18 02:18:02 [__init__.py:46] - ascend -> vllm_ascend:register
+INFO 11-18 02:18:02 [__init__.py:49] All plugins in this group will be loaded. Set `VLLM_PLUGINS` to control which plugins to load.
+INFO 11-18 02:18:02 [__init__.py:238] Platform plugin ascend is activated
+INFO 11-18 02:18:02 [platform.py:62] Breakable cudagraph is force disabled on Ascend because DeepSeek V4 PIECEWISE cudagraph is not supported yet.
+2026-11-18 02:18:10,441 - 1533618 - ServiceProfiler - INFO - VLLM_USE_V1 not set, auto-detected via vLLM 0.23.0: default 1
+ERROR 11-18 02:18:10 [config.py:29] Failed to import Triton kernels. Please make sure your triton version is compatible. Error: cannot import name 'constexpr_function' from 'triton.runtime.jit' (/home/dylan/moe-reliability-ascend/.venv/lib/python3.12/site-packages/triton/runtime/jit.py)
+INFO 11-18 02:18:11 [__init__.py:115] Registered model loader `<class 'vllm_ascend.model_loader.netloader.netloader.ModelNetLoaderElastic'>` with load format `netloader`
+INFO 11-18 02:18:11 [__init__.py:115] Registered model loader `<class 'vllm_ascend.model_loader.rfork.rfork_loader.RForkModelLoader'>` with load format `rfork`
+usage: vllm [-h] [-v]
+            {chat,complete,serve,launch,bench,collect-env,run-batch} ...
+vllm: error: unrecognized arguments: --no-such-flag

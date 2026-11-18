@@ -68,8 +68,17 @@ def main(argv: list[str]) -> int:
             continue
         blocker = None
         if name == "port_in_use":
+            # SO_REUSEADDR: the previous case's server leaves the port in TIME_WAIT, and a plain bind then
+            # fails with EADDRINUSE (probe-failures-20261117 died here). A live listener still blocks it.
             blocker = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-            blocker.bind(("127.0.0.1", port))
+            blocker.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            try:
+                blocker.bind(("127.0.0.1", port))
+            except OSError as e:
+                blocker.close()
+                print(f"{name}: skipped, cannot bind the port first: {e}", flush=True)
+                summary.append({"case": name, "status": "skipped", "error": str(e)})
+                continue
             blocker.listen(1)
         log = os.path.join(out, f"{name}.log")
         args = [tool_path("vllm"), "serve", model, "--served-model-name", "model", "--host", "127.0.0.1",
@@ -92,6 +101,8 @@ def main(argv: list[str]) -> int:
             wait_devices_clear(devices)
         with open(os.path.join(out, "summary.json"), "w", encoding="utf-8") as f:
             json.dump(summary, f, indent=1)
+    with open(os.path.join(out, "summary.json"), "w", encoding="utf-8") as f:  # also records trailing skips
+        json.dump(summary, f, indent=1)
     print(f"probe_failures: {len(summary)} cases -> {out}")
     return 0
 

@@ -204,6 +204,16 @@ def test_gsm8k_extraction(text, ans):
     ("missing_acl_pythonpath.log", "env_broken", True, "No module named 'acl'"),
     ("oom_npu_alloc.log", "oom", False, "NPU out of memory. Tried to allocate 258.00 MiB"),
     ("graph_capture_task_queue_2.log", "graph_capture", False, "capture_begin("),
+    # scripts/probe_failures.py on OLMoE, 2026-11-17 (runs/probe-failures-20261117T181754)
+    ("unsupported_arg_unknown_flag.log", "unsupported_arg", False, "unrecognized arguments: --no-such-flag"),
+    ("unsupported_arg_invalid_choice.log", "unsupported_arg", False, "argument --kv-cache-dtype: invalid choice"),
+    ("config_error_batched_tokens.log", "config_error", False,
+     "Value error, max_num_batched_tokens (1024) is smaller than max_model_len (2048)"),
+    ("config_error_static_kernel.log", "config_error", False,
+     "Assertion failed, Static kernel generation requires npugraph_ex"),
+    ("oom_no_kv_cache_room.log", "oom", False, "No available memory for the cache blocks"),
+    # the start-up free-memory check on an idle device (60.6 of 60.96 GiB free): the candidate asked too much
+    ("oom_util_above_idle_free.log", "oom", False, "Free memory on device (60.6/60.96 GiB)"),
 ])
 def test_failure_classifier_on_node_logs(fixture, hint, infra, decided_by):
     log = (FIX / "logs" / fixture).read_text(encoding="utf-8", errors="replace")

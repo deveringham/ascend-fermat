@@ -1,0 +1,74 @@
+/home/dylan/moe-reliability-ascend/.venv/lib/python3.12/site-packages/torch_npu/utils/collect_env.py:58: UserWarning: Warning: The /usr/local/Ascend/cann-9.1.0 owner does not match the current owner.
+  warnings.warn(f"Warning: The {path} owner does not match the current owner.")
+/home/dylan/moe-reliability-ascend/.venv/lib/python3.12/site-packages/torch_npu/utils/collect_env.py:58: UserWarning: Warning: The /usr/local/Ascend/cann-9.1.0/aarch64-linux/ascend_ops_install.info owner does not match the current owner.
+  warnings.warn(f"Warning: The {path} owner does not match the current owner.")
+/home/dylan/moe-reliability-ascend/.venv/lib/python3.12/site-packages/torch_npu/utils/collect_env.py:58: UserWarning: Warning: The /usr/local/Ascend/cann-9.1.0 owner does not match the current owner.
+  warnings.warn(f"Warning: The {path} owner does not match the current owner.")
+/home/dylan/moe-reliability-ascend/.venv/lib/python3.12/site-packages/torch_npu/utils/collect_env.py:58: UserWarning: Warning: The /usr/local/Ascend/cann-9.1.0/aarch64-linux/ascend_ops_install.info owner does not match the current owner.
+  warnings.warn(f"Warning: The {path} owner does not match the current owner.")
+INFO 11-18 02:18:47 [__init__.py:44] Available plugins for group vllm.platform_plugins:
+INFO 11-18 02:18:47 [__init__.py:46] - ascend -> vllm_ascend:register
+INFO 11-18 02:18:47 [__init__.py:49] All plugins in this group will be loaded. Set `VLLM_PLUGINS` to control which plugins to load.
+INFO 11-18 02:18:47 [__init__.py:238] Platform plugin ascend is activated
+INFO 11-18 02:18:47 [platform.py:62] Breakable cudagraph is force disabled on Ascend because DeepSeek V4 PIECEWISE cudagraph is not supported yet.
+2026-11-18 02:18:55,270 - 1535062 - ServiceProfiler - INFO - VLLM_USE_V1 not set, auto-detected via vLLM 0.23.0: default 1
+ERROR 11-18 02:18:55 [config.py:29] Failed to import Triton kernels. Please make sure your triton version is compatible. Error: cannot import name 'constexpr_function' from 'triton.runtime.jit' (/home/dylan/moe-reliability-ascend/.venv/lib/python3.12/site-packages/triton/runtime/jit.py)
+INFO 11-18 02:18:55 [__init__.py:115] Registered model loader `<class 'vllm_ascend.model_loader.netloader.netloader.ModelNetLoaderElastic'>` with load format `netloader`
+INFO 11-18 02:18:55 [__init__.py:115] Registered model loader `<class 'vllm_ascend.model_loader.rfork.rfork_loader.RForkModelLoader'>` with load format `rfork`
+(APIServer pid=1535062) INFO 11-18 02:18:56 [api_utils.py:339] 
+(APIServer pid=1535062) INFO 11-18 02:18:56 [api_utils.py:339]        █     █     █▄   ▄█
+(APIServer pid=1535062) INFO 11-18 02:18:56 [api_utils.py:339]  ▄▄ ▄█ █     █     █ ▀▄▀ █  version 0.23.0
+(APIServer pid=1535062) INFO 11-18 02:18:56 [api_utils.py:339]   █▄█▀ █     █     █     █  model   /home/dylan/.cache/huggingface/hub/models--allenai--OLMoE-1B-7B-0924/snapshots/6d84c48581ece794365f2b8e9cfb043c68ade9c5
+(APIServer pid=1535062) INFO 11-18 02:18:56 [api_utils.py:339]    ▀▀  ▀▀▀▀▀ ▀▀▀▀▀ ▀     ▀
+(APIServer pid=1535062) INFO 11-18 02:18:56 [api_utils.py:339] 
+(APIServer pid=1535062) INFO 11-18 02:18:56 [api_utils.py:273] non-default args: {'model_tag': '/home/dylan/.cache/huggingface/hub/models--allenai--OLMoE-1B-7B-0924/snapshots/6d84c48581ece794365f2b8e9cfb043c68ade9c5', 'host': '127.0.0.1', 'port': 29082, 'model': '/home/dylan/.cache/huggingface/hub/models--allenai--OLMoE-1B-7B-0924/snapshots/6d84c48581ece794365f2b8e9cfb043c68ade9c5', 'trust_remote_code': True, 'max_model_len': 2048, 'served_model_name': ['model'], 'max_num_batched_tokens': 1024, 'enable_chunked_prefill': False}
+(APIServer pid=1535062) INFO 11-18 02:18:56 [model.py:611] Resolved architecture: OlmoeForCausalLM
+(APIServer pid=1535062) INFO 11-18 02:18:56 [model.py:1745] Using max model len 2048
+(APIServer pid=1535062) WARNING 11-18 02:18:56 [arg_utils.py:2388] This model does not officially support disabling chunked prefill. Disabling this manually may cause the engine to crash or produce incorrect outputs.
+(APIServer pid=1535062) Traceback (most recent call last):
+(APIServer pid=1535062)   File "/home/dylan/moe-reliability-ascend/.venv/bin/vllm", line 10, in <module>
+(APIServer pid=1535062)     sys.exit(main())
+(APIServer pid=1535062)              ^^^^^^
+(APIServer pid=1535062)   File "/home/dylan/moe-reliability-ascend/.venv/lib/python3.12/site-packages/vllm/entrypoints/cli/main.py", line 95, in main
+(APIServer pid=1535062)     args.dispatch_function(args)
+(APIServer pid=1535062)   File "/home/dylan/moe-reliability-ascend/.venv/lib/python3.12/site-packages/vllm/entrypoints/cli/serve.py", line 148, in cmd
+(APIServer pid=1535062)     uvloop.run(run_server(args))
+(APIServer pid=1535062)   File "/home/dylan/moe-reliability-ascend/.venv/lib/python3.12/site-packages/uvloop/__init__.py", line 96, in run
+(APIServer pid=1535062)     return __asyncio.run(
+(APIServer pid=1535062)            ^^^^^^^^^^^^^^
+(APIServer pid=1535062)   File "/home/dylan/.local/share/uv/python/cpython-3.12.14-linux-aarch64-gnu/lib/python3.12/asyncio/runners.py", line 195, in run
+(APIServer pid=1535062)     return runner.run(main)
+(APIServer pid=1535062)            ^^^^^^^^^^^^^^^^
+(APIServer pid=1535062)   File "/home/dylan/.local/share/uv/python/cpython-3.12.14-linux-aarch64-gnu/lib/python3.12/asyncio/runners.py", line 118, in run
+(APIServer pid=1535062)     return self._loop.run_until_complete(task)
+(APIServer pid=1535062)            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+(APIServer pid=1535062)   File "uvloop/loop.pyx", line 1518, in uvloop.loop.Loop.run_until_complete
+(APIServer pid=1535062)   File "/home/dylan/moe-reliability-ascend/.venv/lib/python3.12/site-packages/uvloop/__init__.py", line 48, in wrapper
+(APIServer pid=1535062)     return await main
+(APIServer pid=1535062)            ^^^^^^^^^^
+(APIServer pid=1535062)   File "/home/dylan/moe-reliability-ascend/.venv/lib/python3.12/site-packages/vllm/entrypoints/openai/api_server.py", line 665, in run_server
+(APIServer pid=1535062)     await run_server_worker(listen_address, sock, args, **uvicorn_kwargs)
+(APIServer pid=1535062)   File "/home/dylan/moe-reliability-ascend/.venv/lib/python3.12/site-packages/vllm/entrypoints/openai/api_server.py", line 679, in run_server_worker
+(APIServer pid=1535062)     async with build_async_engine_client(
+(APIServer pid=1535062)                ^^^^^^^^^^^^^^^^^^^^^^^^^^
+(APIServer pid=1535062)   File "/home/dylan/.local/share/uv/python/cpython-3.12.14-linux-aarch64-gnu/lib/python3.12/contextlib.py", line 210, in __aenter__
+(APIServer pid=1535062)     return await anext(self.gen)
+(APIServer pid=1535062)            ^^^^^^^^^^^^^^^^^^^^^
+(APIServer pid=1535062)   File "/home/dylan/moe-reliability-ascend/.venv/lib/python3.12/site-packages/vllm/entrypoints/openai/api_server.py", line 99, in build_async_engine_client
+(APIServer pid=1535062)     async with build_async_engine_client_from_engine_args(
+(APIServer pid=1535062)                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+(APIServer pid=1535062)   File "/home/dylan/.local/share/uv/python/cpython-3.12.14-linux-aarch64-gnu/lib/python3.12/contextlib.py", line 210, in __aenter__
+(APIServer pid=1535062)     return await anext(self.gen)
+(APIServer pid=1535062)            ^^^^^^^^^^^^^^^^^^^^^
+(APIServer pid=1535062)   File "/home/dylan/moe-reliability-ascend/.venv/lib/python3.12/site-packages/vllm/entrypoints/openai/api_server.py", line 123, in build_async_engine_client_from_engine_args
+(APIServer pid=1535062)     vllm_config = engine_args.create_engine_config(usage_context=usage_context)
+(APIServer pid=1535062)                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+(APIServer pid=1535062)   File "/home/dylan/moe-reliability-ascend/.venv/lib/python3.12/site-packages/vllm/engine/arg_utils.py", line 2033, in create_engine_config
+(APIServer pid=1535062)     scheduler_config = SchedulerConfig(
+(APIServer pid=1535062)                        ^^^^^^^^^^^^^^^^
+(APIServer pid=1535062)   File "/home/dylan/moe-reliability-ascend/.venv/lib/python3.12/site-packages/pydantic/_internal/_dataclasses.py", line 121, in __init__
+(APIServer pid=1535062)     s.__pydantic_validator__.validate_python(ArgsKwargs(args, kwargs), self_instance=s)
+(APIServer pid=1535062) pydantic_core._pydantic_core.ValidationError: 1 validation error for SchedulerConfig
+(APIServer pid=1535062)   Value error, max_num_batched_tokens (1024) is smaller than max_model_len (2048). This effectively limits the maximum sequence length to max_num_batched_tokens and makes vLLM reject longer sequences. Please increase max_num_batched_tokens or decrease max_model_len. [type=value_error, input_value=ArgsKwargs((), {'runner_t..., 'stream_interval': 1}), input_type=ArgsKwargs]
+(APIServer pid=1535062)     For further information visit https://errors.pydantic.dev/2.13/v/value_error
+(APIServer pid=1535062) [ERROR] 2026-11-18-02:18:56 (PID:1535062, Device:-1, RankID:-1) ERR99999 UNKNOWN applicaiton exception
