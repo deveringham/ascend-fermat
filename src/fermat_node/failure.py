@@ -18,7 +18,8 @@ import re
 #   devices_busy  another process holds memory on our device (a colleague started after our check)
 #   env_broken    the job environment is incomplete (CANN/NNAL/pyACL not on the library/python path);
 #                 no allowlisted change can cause this (anode CLAUDE.md §5)
-INFRA_HINTS: frozenset[str] = frozenset({"devices_busy", "env_broken"})
+#   port_busy     another process bound the job's port (anode picked it free) before the server did
+INFRA_HINTS: frozenset[str] = frozenset({"devices_busy", "env_broken", "port_busy"})
 
 # An idle 910B3 reports "Free memory on device (60.6/60.96 GiB) on startup" (stock OLMoE server,
 # 2026-11-16): 0.994 free. Below this fraction someone else holds memory on the device. The allowlist
@@ -44,6 +45,11 @@ PATTERNS: list[tuple[str, re.Pattern[str]]] = [
     ("env_broken", re.compile(r"not in libopapi\.so")),
     # PYTHONPATH replaced instead of prepended, hiding CANN's pyACL (missing_acl_pythonpath.log).
     ("env_broken", re.compile(r"ModuleNotFoundError: No module named 'acl'")),
+    # The API server cannot bind its port (spec §9.4: port bind failure is infra): "sock.bind(addr)" in
+    # setup_server, then "OSError: [Errno 98] Address already in use" (port_busy_address_in_use.log:
+    # another process listening on the job's port, OLMoE, 2026-11-18). OSError only: ZMQ's internal
+    # sockets report "zmq.error.ZMQError: Address already in use" instead.
+    ("port_busy", re.compile(r"OSError: \[Errno 98\] Address already in use")),
     # torch_npu caching allocator: "torch.OutOfMemoryError: NPU out of memory. Tried to allocate
     # 258.00 MiB (NPU 0; 60.96 GiB total capacity; ...)" (oom_npu_alloc.log).
     ("oom", re.compile(r"NPU out of memory|torch\.OutOfMemoryError")),

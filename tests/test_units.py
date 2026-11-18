@@ -214,6 +214,8 @@ def test_gsm8k_extraction(text, ans):
     ("oom_no_kv_cache_room.log", "oom", False, "No available memory for the cache blocks"),
     # the start-up free-memory check on an idle device (60.6 of 60.96 GiB free): the candidate asked too much
     ("oom_util_above_idle_free.log", "oom", False, "Free memory on device (60.6/60.96 GiB)"),
+    # another process listening on the job's port (runs/probe-failures-20261118T120122)
+    ("port_busy_address_in_use.log", "port_busy", True, "OSError: [Errno 98] Address already in use"),
 ])
 def test_failure_classifier_on_node_logs(fixture, hint, infra, decided_by):
     log = (FIX / "logs" / fixture).read_text(encoding="utf-8", errors="replace")

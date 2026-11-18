@@ -29,7 +29,7 @@ Rules:
 - The fixed benchmark command and the accuracy protocol are built only in `trials.py`.
 - `src/fermat_node/failure.py` classifies the whole server log of an instance. Every pattern comes from
   a real node log captured in `tests/fixtures/logs/` with its own test; unmatched failures get `crash`.
-  Infra hints (`devices_busy`, `env_broken`) make the trial `infra_failed` (retried, never blamed).
+  Infra hints (`devices_busy`, `env_broken`, `port_busy`) make the trial `infra_failed` (retried, never blamed).
   Add patterns only with a captured log (`scripts/probe_failures.py` provokes start-up failures on the node).
 - Accuracy is a guardrail, not the objective (spec §11.3): a HellaSwag (default) or GSM8K McNemar gate vs
   stock, plus logprob probes (prefill NLL on WikiText passages, greedy-decode logprob agreement) whose
