@@ -78,6 +78,17 @@ def session_cost_statement(cfg: Config) -> str:
             f"(at most {cfg.node.max_parallel} at once), up to {b.wall_hours:g} h wall time{llm}.")
 
 
+def check_startup_budget(cfg: Config) -> None:
+    """Refuse a session that would stop before its first trial: before anything is measured, the baseline
+    and the FINALIZE reserve are estimated from conservative priors and must fit in budget.npu_hours."""
+    base, final = (s / 3600 for s in T.startup_npu_seconds(cfg))
+    if base + final >= cfg.budget.npu_hours:
+        sys.exit(f"fermat: budget.npu_hours = {cfg.budget.npu_hours:g} does not cover the prior estimates of the "
+                 f"baseline ({base:.2f}) plus the FINALIZE reserve ({final:.2f}); the session would stop before "
+                 f"its first trial. Raise it above {base + final:.2f} (estimates shrink once the baseline is "
+                 f"measured).")
+
+
 def wait_job(ex: AnodeExecutor, name: str, poll: float) -> object:
     while True:
         st = ex.status(JobHandle(name=name))
@@ -451,6 +462,7 @@ def cmd_start(a) -> int:
     code, data = roots(cfg)
     resuming = None if a.new else find_unfinished(data / cfg.session.data_root, cfg.session.name)
     if not resuming:
+        check_startup_budget(cfg)
         _noise_warning(cfg)
         confirm_cost(session_cost_statement(cfg), a.yes)
     coord = _coordinator(a, cfg, text, session_id=resuming, new=a.new)

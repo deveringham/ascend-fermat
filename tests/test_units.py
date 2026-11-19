@@ -461,3 +461,14 @@ def test_vendored_accuracy_data():
                for r in hs["proxy"] + hs["heldout"])
     ps = [json.loads(x) for x in (ROOT / "data" / "passages" / "passages.jsonl").read_text().splitlines()]
     assert len(ps) == 64 and all(p["text"].startswith(p["prefix"]) and 100 < len(p["prefix"]) <= 300 for p in ps)
+
+
+def test_start_refuses_a_budget_that_stops_before_the_first_trial():
+    from fermat import cli
+    from fermat import trials as T
+
+    base, final = (s / 3600 for s in T.startup_npu_seconds(make_cfg()))
+    assert base > 0 and final > 0
+    with pytest.raises(SystemExit, match="FINALIZE reserve"):
+        cli.check_startup_budget(make_cfg(budget={"npu_hours": round(base + final - 0.05, 2)}))
+    cli.check_startup_budget(make_cfg(budget={"npu_hours": round(base + final + 0.05, 2)}))

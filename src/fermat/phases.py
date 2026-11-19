@@ -94,9 +94,7 @@ class Coordinator:
         """NPU-seconds held back for FINALIZE (one final trial)."""
         if self.state.final_trial or self.state.phase in ("FINALIZE", "SWEEP", "REPORT", "DONE"):
             return 0.0
-        stock = EffectiveConfig()
-        spec = T.confirm_spec(self.cfg, "x", "t0", "stock", stock, "incumbent", stock, kind="final",
-                              acc_sets=("heldout",))
+        spec = T.final_reserve_spec(self.cfg)
         return self.est(spec) * spec.devices()
 
     def budget_remaining(self) -> dict:

@@ -122,6 +122,21 @@ def confirm_spec(cfg: Config, sid: str, tid: str, inc_label: str, inc: Effective
                  benches=cfg.measure.benches_per_server, accuracy=_acc(cfg, [cand_label], list(acc_sets)))
 
 
+def final_reserve_spec(cfg: Config) -> TrialSpec:
+    """The trial whose estimated NPU time is held back for FINALIZE (stock vs an incumbent, held-out set)."""
+    stock = EffectiveConfig()
+    return confirm_spec(cfg, "x", "t0", "stock", stock, "incumbent", stock, kind="final", acc_sets=("heldout",))
+
+
+def startup_npu_seconds(cfg: Config) -> tuple[float, float]:
+    """(baseline, FINALIZE reserve) in NPU-seconds from the prior estimates (nothing measured yet).
+
+    A session stops before its first trial unless budget.npu_hours exceeds their sum (§8)."""
+    base = baseline_spec(cfg, "x", "t0", EffectiveConfig())
+    final = final_reserve_spec(cfg)
+    return estimate_seconds(base) * base.devices(), estimate_seconds(final) * final.devices()
+
+
 def noise_spec(cfg: Config, sid: str, tid: str, stock: EffectiveConfig) -> TrialSpec:
     arm = Arm(label="stock", server=server_config(stock, cfg), order=[0, 1, 2, 3])
     return _spec(cfg, sid, tid, "noise", [arm], num_prompts=cfg.workload.num_prompts, benches=3, accuracy=None)
