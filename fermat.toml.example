@@ -51,8 +51,8 @@ max_drop_points = 2.0            # gate threshold vs stock, percentage points
 concurrency = 16                 # fixed for all accuracy runs
 max_tokens = 512                 # gsm8k generations
 logprob = true                   # logprob probes vs stock (prefill passages + greedy decode)
-max_nll_increase = 0.02          # floor, nats per prefill token (provisional until calibrated)
-max_decode_delta = 0.10          # floor, mean |delta logprob| on decode tokens shared with stock
+max_nll_increase = 0.002         # floor, nats per prefill token (calibrated on OLMoE, 2026-11-19)
+max_decode_delta = 0.05          # floor, mean |delta logprob| on decode tokens shared with stock
 logprob_noise_mult = 3.0         # thresholds are max(floor, mult x stock-vs-stock noise)
 
 [measure]

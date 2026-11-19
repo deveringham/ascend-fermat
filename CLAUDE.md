@@ -33,8 +33,9 @@ Rules:
   Add patterns only with a captured log (`scripts/probe_failures.py` provokes start-up failures on the node).
 - Accuracy is a guardrail, not the objective (spec §11.3): a HellaSwag (default) or GSM8K McNemar gate vs
   stock, plus logprob probes (prefill NLL on WikiText passages, greedy-decode logprob agreement) whose
-  thresholds are max(floor, 3 x stock-vs-stock noise). The floors are provisional until calibrated on the
-  node; vendored data is frozen with MANIFEST checksums (`scripts/vendor_accuracy_data.py`).
+  thresholds are max(floor, 3 x stock-vs-stock noise). The floors (0.002 / 0.05) were calibrated on OLMoE
+  on 2026-11-19; re-check them on each new model family. Vendored data is frozen with MANIFEST checksums
+  (`scripts/vendor_accuracy_data.py`).
 - Job commands: `executor/base.py:job_command` prepends `src/` to PYTHONPATH (never replace it: CANN's
   pyACL lives there) and keeps `~/` expandable; everything else is shell-quoted.
 

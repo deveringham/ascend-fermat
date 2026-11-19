@@ -220,8 +220,8 @@ max_tokens = 512                 # gsm8k generations
 logprob = true                   # logprob probes vs stock (§11.3)
 logprob_passages = 64
 logprob_decode_tokens = 64
-max_nll_increase = 0.02          # floor, nats per prefill token
-max_decode_delta = 0.10          # floor, mean |delta logprob| on decode tokens shared with stock
+max_nll_increase = 0.002         # floor, nats per prefill token
+max_decode_delta = 0.05          # floor, mean |delta logprob| on decode tokens shared with stock
 logprob_noise_mult = 3.0         # thresholds are max(floor, mult x stock-vs-stock)
 
 [measure]
@@ -730,8 +730,12 @@ baseline's on the same server version:
   request failed after one retry. Legitimate numerical changes (different
   kernels or weight layouts) move logprobs by a few hundredths of a nat and
   make greedy continuations part at near-ties; broken numerics shift them by
-  tenths and part at once. The floors are provisional until calibrated on the
-  node; reports print every metric for that purpose.
+  tenths and part at once. The floors were calibrated on the node on
+  2026-11-19 (OLMoE-1B-7B, 64 passages, 3 stock instances): stock-vs-stock
+  `nll_increase` ≤ 0.00017 and `decode_mean_abs` ≤ 0.016; lossless candidates
+  (weight layout, prefill token budget) ≤ 0.0004 and ≤ 0.0104. Floors 0.002
+  (≈ 12 × stock noise) and 0.05 (≈ 3 × stock noise). Re-check them on each new
+  model family; reports print every metric for that purpose.
 
 **Checks and gate:**
 

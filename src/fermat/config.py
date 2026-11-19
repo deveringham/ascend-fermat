@@ -103,8 +103,10 @@ class AccuracyCfg(_S):
     logprob: bool = True
     logprob_passages: int = Field(64, ge=1, le=64)
     logprob_decode_tokens: int = Field(64, ge=8, le=256)
-    max_nll_increase: float = Field(0.02, ge=0)  # nats per prefill token (~2% perplexity)
-    max_decode_delta: float = Field(0.10, ge=0)  # mean |delta logprob| on the decode tokens shared with stock
+    # Floors calibrated on the node 2026-11-19 (OLMoE, session olmoe-calib-20261119T105321): stock-vs-stock
+    # NLL <= 0.00017, decode <= 0.016; lossless candidates NLL <= 0.0004, decode <= 0.0104.
+    max_nll_increase: float = Field(0.002, ge=0)  # nats per prefill token (~0.2% perplexity)
+    max_decode_delta: float = Field(0.05, ge=0)  # mean |delta logprob| on the decode tokens shared with stock
     logprob_noise_mult: float = Field(3.0, ge=1)
 
 
