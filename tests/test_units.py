@@ -472,3 +472,15 @@ def test_start_refuses_a_budget_that_stops_before_the_first_trial():
     with pytest.raises(SystemExit, match="FINALIZE reserve"):
         cli.check_startup_budget(make_cfg(budget={"npu_hours": round(base + final - 0.05, 2)}))
     cli.check_startup_budget(make_cfg(budget={"npu_hours": round(base + final + 0.05, 2)}))
+
+
+def test_outbox_names_carry_the_session_id():
+    # two coordinators in one checkout (two sessions, or a session and `fermat noise`) reuse trial ids
+    from fermat import trials as T
+    from fermat.models import EffectiveConfig
+
+    cfg = make_cfg()
+    a = T.screen_spec(cfg, "dsv2-llm-20261119T130000", "t0001", "c", EffectiveConfig())
+    b = T.screen_spec(cfg, "dsv2-rnd-20261119T130000", "t0001", "c", EffectiveConfig())
+    assert T.outbox_rel(a) != T.outbox_rel(b)
+    assert T.outbox_rel(a.model_copy(update={"attempt": 1})).endswith("-t0001-a1.json")

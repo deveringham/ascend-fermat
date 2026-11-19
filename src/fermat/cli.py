@@ -330,7 +330,7 @@ def cmd_trial(a) -> int:
     store = SessionStore(data / cfg.session.data_root / sid)
     store.root.mkdir(parents=True, exist_ok=True)
     ex = executor_for(cfg)
-    rel = f".fermat-outbox/{spec.trial_id}-a0.json"
+    rel = T.outbox_rel(spec)
     (code / rel).parent.mkdir(exist_ok=True)
     (code / rel).write_text(spec.model_dump_json(indent=1))
     name = f"{sid}-{spec.trial_id}"
@@ -384,7 +384,7 @@ def cmd_noise(a) -> int:
             time.sleep(a.gap_hours * 3600)
         for attempt in range(NOISE_ATTEMPTS):
             spec = spec.model_copy(update={"attempt": attempt})
-            rel = f".fermat-outbox/{spec.trial_id}-a{attempt}.json"
+            rel = T.outbox_rel(spec)
             (code / rel).parent.mkdir(exist_ok=True)
             (code / rel).write_text(spec.model_dump_json(indent=1))
             name = f"{sid}-{spec.trial_id}" + (f"-r{attempt}" if attempt else "")

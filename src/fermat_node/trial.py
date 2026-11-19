@@ -1,6 +1,6 @@
 """Trial driver (spec §9.3). Runs inside an anode job under the trial venv. Stdlib only.
 
-    python -m fermat_node.trial .fermat-outbox/<trial_id>-a<k>.json
+    python -m fermat_node.trial .fermat-outbox/<session_id>-<trial_id>-a<k>.json
 
 Exits 0 whenever it wrote a result.json (including failure statuses);
 a non-zero exit means the driver itself crashed.

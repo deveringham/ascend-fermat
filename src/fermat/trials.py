@@ -122,6 +122,12 @@ def confirm_spec(cfg: Config, sid: str, tid: str, inc_label: str, inc: Effective
                  benches=cfg.measure.benches_per_server, accuracy=_acc(cfg, [cand_label], list(acc_sets)))
 
 
+def outbox_rel(spec: TrialSpec) -> str:
+    """Where a trial's spec is written for the node (synced by anode). Carries the session id: concurrent
+    coordinators in one checkout (two sessions, a session and `fermat noise`) reuse trial ids."""
+    return f".fermat-outbox/{spec.session_id}-{spec.trial_id}-a{spec.attempt}.json"
+
+
 def final_reserve_spec(cfg: Config) -> TrialSpec:
     """The trial whose estimated NPU time is held back for FINALIZE (stock vs an incumbent, held-out set)."""
     stock = EffectiveConfig()

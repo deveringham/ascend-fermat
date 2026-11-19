@@ -138,7 +138,7 @@ class Coordinator:
 
     def _submit(self, rec: TrialRecord) -> None:
         spec = rec.spec
-        rel = f".fermat-outbox/{spec.trial_id}-a{spec.attempt}.json"
+        rel = T.outbox_rel(spec)
         path = self.outbox / rel
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(spec.model_dump_json(indent=1))
@@ -211,7 +211,7 @@ class Coordinator:
         cls, result = self._classify(rec, st)
         rec.anode_state, rec.anode_exit, rec.finished = st.state, st.exit, utcnow_iso(self.ex.now())
         rec.result, rec.classification = result, cls
-        outbox = self.outbox / f".fermat-outbox/{spec.trial_id}-a{spec.attempt}.json"
+        outbox = self.outbox / T.outbox_rel(spec)
         outbox.unlink(missing_ok=True)
         self.event("trial_finished", trial=spec.trial_id, job=rec.job_name, state=st.state, exit=st.exit,
                    classification=cls, npu_s=round(npu_s), foreign=bool(result and result.foreign_processes_seen))
