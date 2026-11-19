@@ -21,7 +21,9 @@ poll_seconds = 20                # how often the coordinator polls anode status
 path = "/home/dylan/.cache/huggingface/hub/models--deepseek-ai--DeepSeek-V2-Lite-Chat/snapshots/85864749cd611b4353ce1decdb286193298f64c7"
 # name = "deepseek-ai/DeepSeek-V2-Lite-Chat"   # KB identity; default: org/model from an HF snapshot path
 served_name = "model"
-trust_remote_code = true
+# false for this snapshot: its auto_map names configuration_deepseek.py, which it does not ship (the config
+# then fails to load); transformers >= 5 and vLLM resolve DeepseekV2 natively. Verified on the node 2026-11-19.
+trust_remote_code = false
 family = "deepseek_v2"           # free text used for KB matching
 moe = true
 mla = true

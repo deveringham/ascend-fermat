@@ -1,0 +1,48 @@
+# Demo session (spec §17.5 test 6): DeepSeek-V2-Lite-Chat, 1 NPU per trial, random proposer (baseline for the LLM run).
+# Runs concurrently with its twin (dsv2lite-llm on devices 0-1, dsv2lite-rnd on 2-3) at equal budget,
+# so both see the same node conditions.
+[session]
+name = "dsv2lite-rnd"
+
+[node]
+mode = "remote"
+npus = "2-3"
+max_parallel = 2
+trial_venv = "~/moe-reliability-ascend/.venv"   # read-only fallback (§9.5) until setup-venv
+startup_timeout_min = 20
+poll_seconds = 20
+
+[model]
+path = "/home/dylan/.cache/huggingface/hub/models--deepseek-ai--DeepSeek-V2-Lite-Chat/snapshots/85864749cd611b4353ce1decdb286193298f64c7"
+served_name = "model"
+# The snapshot's auto_map names configuration_deepseek.py / modeling_deepseek.py, which it does not ship:
+# with trust_remote_code the config fails to load. transformers 5.5.4 and vLLM resolve DeepseekV2 natively.
+trust_remote_code = false
+family = "deepseek_v2"
+moe = true
+mla = true
+
+[workload]
+isl = 1024
+osl = 256
+concurrency = 32
+num_prompts = 320
+screen_num_prompts = 128
+warmup_prompts = 64
+tp = 1
+max_model_len = 2048
+
+[budget]
+npu_hours = 5.0
+wall_hours = 6.0
+max_cycles = 8
+plateau_cycles = 3
+candidates_per_cycle = 3
+
+[proposer]
+kind = "random"
+seed = 0
+
+[llm]
+provider = "anthropic"
+model = "claude-opus-5-5"
