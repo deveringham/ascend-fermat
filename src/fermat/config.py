@@ -113,7 +113,7 @@ class AccuracyCfg(_S):
 class MeasureCfg(_S):
     benches_per_server: int = Field(2, ge=1)
     confirm_pattern: str = Field("ABBA", pattern=r"^[AB]{2,8}$")
-    min_gain: float = Field(0.03, ge=0)
+    min_gain: float = Field(0.02, ge=0)  # the noise-study floor; OLMoE measured 2026-11-19
     screen_advance_threshold: float = 0.0
     advance_top: int = Field(2, ge=1)
 

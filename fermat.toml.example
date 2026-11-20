@@ -60,7 +60,7 @@ logprob_noise_mult = 3.0         # thresholds are max(floor, mult x stock-vs-sto
 [measure]
 benches_per_server = 2
 confirm_pattern = "ABBA"         # incumbent/candidate server order in a confirm job
-min_gain = 0.03                  # set from `fermat noise` (§11.1)
+min_gain = 0.02                  # from `fermat noise` (§11.1); OLMoE: between-instance CV 0.4%
 screen_advance_threshold = 0.0   # screening gain vs in-batch control needed to advance
 advance_top = 2                  # max candidates confirmed per cycle
 

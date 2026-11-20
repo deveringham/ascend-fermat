@@ -32,6 +32,9 @@ warmup_prompts = 64
 tp = 1
 max_model_len = 2048
 
+[measure]
+min_gain = 0.03   # these sessions ran before the default became 0.02 (noise study 2026-11-19)
+
 [budget]
 npu_hours = 5.0
 wall_hours = 6.0
