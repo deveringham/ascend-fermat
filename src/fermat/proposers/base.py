@@ -27,6 +27,7 @@ class ProposalContext:
     vetoes: list[str] = field(default_factory=list)  # critic vetoes to address (re-plan)
     is_feasible: object = None  # callable(EffectiveConfig) -> (bool, reasons); set by the coordinator
     policy: str = "lossless"
+    screen_band: float | None = None  # A/A 95th percentile |gain| of a screen (spec 2 §5.4), if measured
 
 
 @dataclass

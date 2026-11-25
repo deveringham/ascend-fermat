@@ -481,7 +481,15 @@ class Coordinator:
             budget_remaining=self.budget_remaining(), feasibility=self.feasibility(inc).estimates,
             kb_hits=kb_hits, lessons=list(st.lessons), vetoes=vetoes or [],
             is_feasible=lambda e: (lambda f: (f.feasible, f.reasons))(self.feasibility(e)),
-            policy=self.cfg.accuracy.policy)
+            policy=self.cfg.accuracy.policy, screen_band=self.screen_band())
+
+    def screen_band(self) -> float | None:
+        """The A/A screen noise band (spec 2 §5.4) from `fermat aa`, written next to the session directories."""
+        p = self.store.root.parent / f"{self.cfg.session.name}-aa.json"
+        try:
+            return float(json.loads(p.read_text())["p95_abs_gain"])
+        except (OSError, ValueError, KeyError):
+            return None
 
     def versions(self) -> dict:
         return dict((self.harvest.get("versions") or {}))

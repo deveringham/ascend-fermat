@@ -107,7 +107,7 @@ def digest_for(ctx: ProposalContext, dctx) -> str:
     return digest_mod.build(history=ctx.history, rejection_reasons=ctx.rejection_reasons, lessons=ctx.lessons,
                             kb_hits=ctx.kb_hits, incumbent_id=ctx.incumbent_id, incumbent=ctx.incumbent,
                             budget_remaining=ctx.budget_remaining, feasibility=ctx.feasibility,
-                            profile_summary=ctx.profile_summary, **dctx)
+                            profile_summary=ctx.profile_summary, screen_band=ctx.screen_band, **dctx)
 
 
 class LLMProposer:

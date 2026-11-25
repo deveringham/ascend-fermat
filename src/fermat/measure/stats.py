@@ -196,3 +196,27 @@ def cv(values: list[float]) -> float:
     m = mean(values)
     sd = math.sqrt(sum((v - m) ** 2 for v in values) / (len(values) - 1))
     return sd / m if m else 0.0
+
+
+def aa_summary(batches: list[list[dict]]) -> dict:
+    """A/A screening analysis (spec 2 §5.3). Each batch is a list of {"position", "device", "value"} for stock
+    trials run together; position 0 is the control. Gains of the others against the control, their mean by
+    position and by device, and the 95th percentile of |gain| (the screen noise band)."""
+    gains: list[dict] = []
+    for b in batches:
+        ctrl = next((t for t in b if t["position"] == 0), None)
+        if ctrl is None or ctrl["value"] <= 0:
+            continue
+        gains += [{"position": t["position"], "device": t["device"], "gain": t["value"] / ctrl["value"] - 1.0,
+                   "control_device": ctrl["device"]} for t in b if t["position"] != 0]
+
+    def by(key: str) -> dict:
+        groups: dict = {}
+        for g in gains:
+            groups.setdefault(str(g[key]), []).append(g["gain"])
+        return {k: mean(v) for k, v in sorted(groups.items())}
+
+    absg = sorted(abs(g["gain"]) for g in gains)
+    p95 = absg[min(len(absg) - 1, math.ceil(0.95 * len(absg)) - 1)] if absg else 0.0
+    return {"gains": gains, "n": len(gains), "mean_gain": mean(g["gain"] for g in gains) if gains else 0.0,
+            "mean_by_position": by("position"), "mean_by_device": by("device"), "p95_abs_gain": p95}

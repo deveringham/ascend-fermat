@@ -436,6 +436,70 @@ def cmd_noise(a) -> int:
     return 0
 
 
+def cmd_aa(a) -> int:
+    """A/A screening batches (spec 2 §5.3): every trial of a batch is stock; measures the screen noise band and
+    any bias between control and candidate devices or positions."""
+    from .measure.stats import aa_summary, metric_value
+
+    cfg, _ = load_cfg(a.config, check_env=False)
+    code, data = roots(cfg)
+    sid = new_session_id(f"{cfg.session.name}-aa")
+    ex = executor_for(cfg)
+    width = max(2, cfg.node.max_parallel)
+    est = T.estimate_seconds(T.screen_spec(cfg, sid, "t0000", "stock", EffectiveConfig()))
+    confirm_cost(f"The A/A study runs {a.batches} batch(es) of {width} parallel stock screens of ~{est / 60:.0f} min "
+                 f"on 1 NPU each (~{a.batches * width * est / 3600:.1f} NPU-hours).", a.yes)
+    batches, n = [], 0
+    for bi in range(a.batches):
+        for attempt in range(NOISE_ATTEMPTS):
+            specs = []
+            for pos in range(width):
+                n += 1
+                spec = T.screen_spec(cfg, sid, f"t{n:04d}", "control" if pos == 0 else f"aa{pos}", EffectiveConfig())
+                specs.append(spec)
+                rel = T.outbox_rel(spec)
+                (code / rel).parent.mkdir(exist_ok=True)
+                (code / rel).write_text(spec.model_dump_json(indent=1))
+                ex.submit(JobRequest(name=f"{sid}-{spec.trial_id}", argv=[trial_python(cfg), "-m", "fermat_node.trial",
+                                                                          rel],
+                                     npus_any=spec.devices(), max_time_s=int(max(900, 2 * est))))
+            rows, ok = [], True
+            for pos, spec in enumerate(specs):
+                name = f"{sid}-{spec.trial_id}"
+                wait_job(ex, name, cfg.node.poll_seconds)
+                p = ex.fetch(JobHandle(name=name), spec.output_dir) / "result.json"
+                (code / T.outbox_rel(spec)).unlink(missing_ok=True)
+                r = TrialResult.model_validate_json(p.read_text()) if p.exists() else None
+                if r is None or r.status != "ok" or not r.benches:
+                    ok = False
+                    print(f"A/A trial {name}: " + ((r.infra_reason or f"status {r.status}") if r else "no result"))
+                    continue
+                vals = [metric_value(b, cfg.objective.primary, 1) for b in r.benches]
+                rows.append({"position": pos, "device": (r.devices or [None])[0], "value": sum(vals) / len(vals),
+                             "trial": spec.trial_id})
+            if ok:
+                batches.append(rows)
+                print(f"batch {bi + 1}: " + ", ".join(f"pos {x['position']} dev {x['device']} {x['value']:.1f}"
+                                                     for x in rows))
+                break
+            print(f"batch {bi + 1} disturbed; " + ("re-running" if attempt + 1 < NOISE_ATTEMPTS else "dropped"))
+    if not batches:
+        sys.exit("fermat: no undisturbed A/A batch; no aa.json written")
+    doc = dict(aa_summary(batches), metric=cfg.objective.primary, batches=batches, session=sid,
+               recommended_screen_advance_threshold=0.0)
+    doc["recommended_screen_advance_threshold"] = doc["p95_abs_gain"]
+    out = data / cfg.session.data_root / f"{cfg.session.name}-aa.json"
+    out.write_text(json.dumps(doc, indent=1))
+    print(json.dumps({k: v for k, v in doc.items() if k not in ("gains", "batches")}, indent=1))
+    print(f"wrote {out}; set measure.screen_advance_threshold >= {doc['p95_abs_gain']:.3f}")
+    biased = {k: v for k, v in {**{f"position {k}": v for k, v in doc["mean_by_position"].items()},
+                                **{f"device {k}": v for k, v in doc["mean_by_device"].items()}}.items()
+              if abs(v) > 0.01}
+    if biased:
+        print("warning: mean A/A bias above 1%: " + ", ".join(f"{k} {v:+.2%}" for k, v in biased.items()))
+    return 0
+
+
 def _coordinator(a, cfg: Config, text: str, *, session_id: str | None, new: bool):
     from .session import open_session
 
@@ -459,6 +523,12 @@ def _noise_warning(cfg: Config) -> None:
                   f"study's between-instance CV {icv:.4f} ({p.name}); confirm CIs will start too narrow")
     else:
         print("warning: no noise study for this target (`fermat noise`); min_gain is unvalidated")
+    aa = roots(cfg)[1] / cfg.session.data_root / f"{cfg.session.name}-aa.json"
+    if aa.exists():
+        band = json.loads(aa.read_text()).get("p95_abs_gain", 0)
+        if cfg.measure.screen_advance_threshold < band:
+            print(f"warning: measure.screen_advance_threshold {cfg.measure.screen_advance_threshold} is below the "
+                  f"A/A screen noise band {band:.3f} ({aa.name}); noise alone will advance candidates")
 
 
 def cmd_start(a) -> int:
@@ -565,6 +635,9 @@ def cmd_kb(a) -> int:
     from .kb import KB
 
     kb = KB(project_root() / "kb" / "experiences.jsonl")
+    if a.kbcmd == "mark-protocol":
+        print(f"marked {kb.mark_protocol()} record(s) as protocol 1")
+        return 0
     hits = kb.query(model=a.model, family=a.family, limit=a.limit) if (a.model or a.family) else kb.all()[-a.limit:]
     for h in hits:
         print(json.dumps(h, sort_keys=True))
@@ -601,6 +674,10 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--gap-hours", type=float, default=1.0)
     p.add_argument("--yes", action="store_true")
     p.set_defaults(fn=cmd_noise)
+    p = with_cfg(sub.add_parser("aa", help="A/A screening batches: screen noise band and device bias (spec 2 §5.3)"))
+    p.add_argument("--batches", type=int, default=3)
+    p.add_argument("--yes", action="store_true")
+    p.set_defaults(fn=cmd_aa)
     p = with_cfg(sub.add_parser("trial", help="one manual trial against stock (same gates)"))
     p.add_argument("--kind", choices=["screen", "baseline"], default="screen")
     p.add_argument("--change", default="{}", help='JSON delta, e.g. \'{"server_args": {"max-num-seqs": 128}}\'')
@@ -632,6 +709,8 @@ def main(argv: list[str] | None = None) -> int:
     q.add_argument("--family")
     q.add_argument("--limit", type=int, default=8)
     q.set_defaults(fn=cmd_kb)
+    kbs.add_parser("mark-protocol", help="add protocol 1 to records made before 2026-11-25 (spec 2 §5.2)"
+                   ).set_defaults(fn=cmd_kb)
     a = ap.parse_args(argv)
     return a.fn(a)
 

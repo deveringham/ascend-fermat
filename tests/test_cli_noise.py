@@ -74,3 +74,65 @@ def test_noise_resubmits_after_infra_and_ignores_the_disturbed_job(noise_env):
 def test_noise_gives_up_after_two_disturbed_attempts(noise_env):
     with pytest.raises(SystemExit, match="failed 2 times"):
         noise_env(["infra", "infra"])
+
+
+# ------------------------------------------------------------------ `fermat aa` (spec 2 §5.3)
+
+
+class AAExecutor:
+    """Stock screens: device d runs at `speed[d]`; the job named in `disturb` ends infra_failed once."""
+
+    def __init__(self, root, speed, disturb=()):
+        self.root, self.speed, self.disturb, self.names, self.dev = root, speed, set(disturb), [], {}
+
+    def submit(self, req):
+        self.names.append(req.name)
+        self.dev[req.name] = (len(self.names) - 1) % len(self.speed)
+
+    def fetch(self, h, rel):
+        d = self.root / rel
+        d.mkdir(parents=True, exist_ok=True)
+        dev = self.dev[h.name]
+        arm = {"arm": "x", "status": "ok", "startup_s": [90.0], "failure_hint": None, "log_excerpt": None,
+               "accuracy": None}
+        bad = h.name in self.disturb
+        self.disturb.discard(h.name)
+        doc = {"trial_id": rel.rsplit("/", 1)[-1], "status": "infra_failed" if bad else "ok", "arms": [arm],
+               "attempt": 0, "devices": [dev], "benches": [] if bad else [_bench(0, self.speed[dev])],
+               "infra_reason": "devices taken" if bad else None}
+        (d / "result.json").write_text(json.dumps(doc))
+        return d
+
+
+def test_aa_band_and_device_bias(tmp_path, monkeypatch, capsys):
+    cfg = make_cfg(node={"max_parallel": 2})
+    monkeypatch.setattr(cli, "load_cfg", lambda path, check_env=True: (cfg, ""))
+    monkeypatch.setattr(cli, "roots", lambda c: (tmp_path, tmp_path))
+    monkeypatch.setattr(cli, "wait_job", lambda ex, name, poll: SimpleNamespace(state="done", exit=0))
+    (tmp_path / cfg.session.data_root).mkdir()
+    ex = AAExecutor(tmp_path, speed=[1000.0, 1030.0])
+    monkeypatch.setattr(cli, "executor_for", lambda c: ex)
+    assert cli.cmd_aa(Namespace(config="f.toml", batches=2, yes=True)) == 0
+    doc = json.loads((tmp_path / cfg.session.data_root / f"{cfg.session.name}-aa.json").read_text())
+    assert doc["n"] == 2 and abs(doc["mean_by_device"]["1"] - 0.03) < 1e-9
+    assert abs(doc["recommended_screen_advance_threshold"] - 0.03) < 1e-9
+    assert "device 1 +3.00%" in capsys.readouterr().out
+
+
+def test_aa_reruns_a_disturbed_batch(tmp_path, monkeypatch):
+    cfg = make_cfg(node={"max_parallel": 2})
+    monkeypatch.setattr(cli, "load_cfg", lambda path, check_env=True: (cfg, ""))
+    monkeypatch.setattr(cli, "roots", lambda c: (tmp_path, tmp_path))
+    monkeypatch.setattr(cli, "wait_job", lambda ex, name, poll: SimpleNamespace(state="done", exit=0))
+    (tmp_path / cfg.session.data_root).mkdir()
+    ex = AAExecutor(tmp_path, speed=[1000.0, 1000.0])
+    monkeypatch.setattr(cli, "executor_for", lambda c: ex)
+    orig = ex.submit
+
+    def submit(req):  # the first batch's second trial is disturbed
+        orig(req)
+        if len(ex.names) == 2:
+            ex.disturb.add(req.name)
+    ex.submit = submit
+    assert cli.cmd_aa(Namespace(config="f.toml", batches=1, yes=True)) == 0
+    assert len(ex.names) == 4  # the batch ran twice

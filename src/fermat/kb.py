@@ -4,7 +4,8 @@ Admission is strict and deterministic: candidates with a confirm trial (any deci
 deterministic failure (server_failed with hint unsupported_arg / config_error / oom). Never
 screening-only results, never infra failures.
 Retrieval levels: (1) same model + workload + versions, (2) same model + versions,
-(3) same family + versions, (4) same family; within a level kept first, then by |gain|. Max 8.
+(3) same family + versions, (4) same family; within a level current-protocol records first (spec 2 §5.2),
+then kept, then by |gain|. Max 8.
 """
 
 from __future__ import annotations
@@ -16,6 +17,9 @@ from pathlib import Path
 from .models import CandidateRecord
 
 DETERMINISTIC_HINTS = {"unsupported_arg", "config_error", "oom"}
+# Measurement protocol (spec 2 §5.2). 1: one prompt seed for warm-up and all benches (partly cached workload)
+# and a two-instance bootstrap CI; records without the field are protocol 1. 2: from commit e994ede.
+PROTOCOL = 2
 VERSION_KEYS = ("cann", "vllm_ascend", "vllm", "torch_npu")
 
 
@@ -47,6 +51,7 @@ def make_record(r: CandidateRecord, *, session_id: str, cfg, versions: dict, mod
         "accuracy_delta_points": r.accuracy_delta_points,
         "outcome": outcome, "failure_class": r.failure_class if r.failure_class not in (None, "ok") else None,
         "lesson": r.lesson or "", "evidence": "confirm" if r.confirm_trial else "deterministic_failure",
+        "protocol": PROTOCOL,
     }
 
 
@@ -92,7 +97,22 @@ class KB:
         for r in self.all():
             lv = level(r)
             if lv is not None:
-                scored.append((lv, 0 if r.get("outcome") == "kept" else 1, -abs(r.get("gain") or 0.0), r["id"],
-                               dict(r, _level=lv)))
-        scored.sort(key=lambda t: t[:4])
-        return [t[4] for t in scored[:limit]]
+                scored.append((lv, 0 if protocol_of(r) >= PROTOCOL else 1, 0 if r.get("outcome") == "kept" else 1,
+                               -abs(r.get("gain") or 0.0), r["id"], dict(r, _level=lv)))
+        scored.sort(key=lambda t: t[:5])
+        return [t[5] for t in scored[:limit]]
+
+    def mark_protocol(self) -> int:
+        """Add "protocol": 1 to records written before the field existed (spec 2 §5.2). Returns how many."""
+        recs = self.all()
+        n = sum(1 for r in recs if "protocol" not in r)
+        if n:
+            text = "".join(json.dumps(dict(r, protocol=protocol_of(r)), sort_keys=True) + "\n" for r in recs)
+            tmp = self.path.with_suffix(".jsonl.tmp")
+            tmp.write_text(text)
+            tmp.replace(self.path)
+        return n
+
+
+def protocol_of(r: dict) -> int:
+    return int(r.get("protocol", 1))

@@ -408,6 +408,9 @@ def test_digest_truncation_order_and_bound():
     assert "REJECTION-MARKER" in small and "Incumbent" in small and "Stock" in small
     assert "c0199" in small and "| c0001 |" not in small  # oldest rows dropped first
     assert digest.build(history=hist, max_chars=8000, **kw) == small  # deterministic
+    banded = digest.build(history=hist[:3], max_chars=10**7, screen_band=0.024, **kw)
+    assert "+1.0% (±2.4%)" in banded and "A/A study" in banded  # spec 2 §5.4
+    assert "(±" not in digest.build(history=hist[:3], max_chars=10**7, **kw)
 
 
 # ------------------------------------------------------------------ KB
@@ -437,6 +440,27 @@ def test_kb_admission_and_levels(tmp_path):
     hits = kb.query(model="M", family="f", workload=wl, versions=v)
     assert [h["id"] for h in hits] == ["a", "b", "c", "d"]
     assert [h["_level"] for h in hits] == [1, 2, 3, 4]
+
+
+def test_kb_protocol_ranking_and_marking(tmp_path):
+    """Spec 2 §5.2: protocol-1 records (cached-prompt workload) rank below protocol-2 ones at the same level."""
+    wl = {"isl": 1024, "osl": 256, "concurrency": 32, "tp": 1}
+    base = {"model": {"name": "M", "family": "f"}, "workload": wl, "versions": {}}
+    kb = KB(tmp_path / "kb.jsonl")
+    kb.append([dict(base, id="old", outcome="kept", gain=0.3), dict(base, id="new", outcome="rejected", gain=0.0,
+                                                                     protocol=2)])
+    assert [h["id"] for h in kb.query(model="M")] == ["new", "old"]
+    assert kb.mark_protocol() == 1 and kb.mark_protocol() == 0
+    assert {r["id"]: r["protocol"] for r in kb.all()} == {"old": 1, "new": 2}
+    cfg = make_cfg()
+    m = Measurement(metric="output_throughput_per_npu", mean=1000, instance_means=[1000])
+    text = digest.build(cfg=cfg, versions={}, stock=m, stock_accuracy=None, incumbent_id=None,
+                        incumbent=EffectiveConfig(), incumbent_measurement=m, cumulative_gain=0.0,
+                        budget_remaining={}, feasibility=None, profile_summary=None, rejection_reasons=[],
+                        lessons=[], kb_hits=kb.query(model="M"), history=[], max_chars=10**6)
+    old_line = next(ln for ln in text.splitlines() if "kept" in ln and "gain 0.3" in ln)
+    assert "protocol 1: cached-prompt workload" in old_line
+    assert "protocol 1" not in next(ln for ln in text.splitlines() if "rejected" in ln and "gain 0.0" in ln)
 
 
 def test_trial_result_parses_driver_output(tmp_path):
