@@ -71,6 +71,54 @@ def test_reconcile_lost_or_stopped_is_infra_and_resubmitted(workdir, harvest, st
     assert st.stock is not None
 
 
+class ForeignOnceExecutor(FakeExecutor):
+    """FakeExecutor whose named jobs end infra_failed with a foreign process on their device."""
+
+    def __init__(self, *a, foreign_jobs=(), **kw):
+        super().__init__(*a, **kw)
+        self.foreign_jobs = set(foreign_jobs)
+
+    def _simulate(self, spec, name, j):
+        r = super()._simulate(spec, name, j)
+        if name in self.foreign_jobs:
+            r.update(status="infra_failed", infra_reason="devices taken: {0: [4242]}", benches=[],
+                     foreign_processes_seen=True)
+            for a in r["arms"]:
+                a.update(status="infra_failed", accuracy=None)
+        return r
+
+
+def test_infra_retry_keeps_failed_attempt(workdir, harvest):
+    """A retried trial keeps the failed attempt's result (own directory, record, report line)."""
+    cfg = make_cfg(budget={"max_cycles": 1, "npu_hours": 20.0})
+    ex = ForeignOnceExecutor(code_root=workdir, data_root=workdir, seed=1)
+    c, _ = open_synthetic(cfg, workdir, harvest, executor=ex)
+    sid = c.state.session_id
+    ex.foreign_jobs.add(f"{sid}-t0001")
+    c.run()
+    rec = c.store.load_trial("t0001")
+    assert rec.classification == "ok" and rec.spec.attempt == 1
+    assert rec.spec.output_dir.endswith(f"{sid}/trials/t0001/a1")
+    [prev] = rec.previous_attempts
+    assert prev.attempt == 0 and prev.job_name == f"{sid}-t0001" and prev.classification == "infra_failed"
+    assert prev.output_dir.endswith(f"{sid}/trials/t0001")
+    assert prev.result.foreign_processes_seen and prev.result.infra_reason == "devices taken: {0: [4242]}"
+    first = json.loads((workdir / prev.output_dir / "result.json").read_text())
+    assert first["status"] == "infra_failed" and first["attempt"] == 0  # not overwritten by the retry
+    assert json.loads((workdir / rec.spec.output_dir / "result.json").read_text())["status"] == "ok"
+    report = next(workdir.rglob(f"{sid}/report.md")).read_text()
+    assert f"attempt 0 ({sid}-t0001): infra_failed, devices taken: {{0: [4242]}}" in report
+    assert "- t0001: foreign processes seen on its devices" in report
+
+
+def test_retry_spec_directories():
+    spec = T.TrialSpec.model_construct(attempt=0, output_dir="runs/s/trials/t0003")
+    s1 = T.retry_spec(spec)
+    s2 = T.retry_spec(s1)
+    assert (s1.attempt, s1.output_dir) == (1, "runs/s/trials/t0003/a1")
+    assert (s2.attempt, s2.output_dir) == (2, "runs/s/trials/t0003/a2")
+
+
 def test_reconcile_adopts_job_submitted_before_crash(workdir, harvest):
     """Crash between `anode run` and recording it: resume adopts the running job instead of resubmitting."""
     cfg = make_cfg(budget={"max_cycles": 1, "npu_hours": 20.0})

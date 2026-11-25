@@ -162,14 +162,21 @@ def write_report(store: SessionStore, cfg, st: SessionState, allow, *, versions:
 
     # ------------------------------------------------------------ infra events
     infra = [t for t in trials if t.infra_attempts or t.classification == "infra_failed"]
-    foreign = [t for t in trials if t.result and t.result.foreign_processes_seen]
+    foreign = [t for t in trials if any(r and r.foreign_processes_seen
+                                        for r in [t.result] + [p.result for p in t.previous_attempts])]
     L += ["## Infrastructure events", ""]
     if not infra and not foreign:
         L.append("(none)")
     for t in infra:
+        line = (f"- {t.spec.trial_id} ({t.spec.kind}): {t.infra_attempts} resubmission(s), final classification "
+                f"{t.classification}, anode state {t.anode_state}")
         reason = t.result.infra_reason if t.result else t.note
-        L.append(f"- {t.spec.trial_id} ({t.spec.kind}): {t.infra_attempts} resubmission(s), final classification "
-                 f"{t.classification}, anode state {t.anode_state}; {reason or ''}")
+        if reason:
+            line += f"; {reason}"
+        for p in t.previous_attempts:
+            why = (p.result.infra_reason if p.result else None) or p.note or f"anode state {p.anode_state}"
+            line += f"; attempt {p.attempt} ({p.job_name}): {p.classification}, {why} [{p.output_dir}]"
+        L.append(line)
     for t in foreign:
         L.append(f"- {t.spec.trial_id}: foreign processes seen on its devices")
     L.append("")

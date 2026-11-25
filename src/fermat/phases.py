@@ -20,7 +20,7 @@ from .executor.base import InfraError, JobHandle, JobRequest, JobStatus
 from .kb import KB
 from .measure import stats
 from .measure.decide import decide, slo_check
-from .models import (CandidateRecord, ChangeSet, EffectiveConfig, Measurement, SetOutcome, TrialRecord,
+from .models import (AttemptRecord, CandidateRecord, ChangeSet, EffectiveConfig, Measurement, SetOutcome, TrialRecord,
                      TrialResult, TrialSpec)
 from .proposers.base import Proposal, ProposalContext
 from .proposers.llm import LLMBudgetExceeded, LLMProposer, LLMSession, analyst, template_lesson
@@ -219,8 +219,12 @@ class Coordinator:
             self.state.consecutive_infra += 1
             if rec.infra_attempts < MAX_INFRA_RETRIES and self.state.consecutive_infra < NODE_UNUSABLE_AFTER:
                 rec.infra_attempts += 1
-                rec.spec = spec.model_copy(update={"attempt": spec.attempt + 1})
-                rec.phase, rec.result, rec.classification = "planned", None, None
+                rec.previous_attempts.append(AttemptRecord(
+                    attempt=spec.attempt, job_name=rec.job_name, output_dir=spec.output_dir, finished=rec.finished,
+                    anode_state=st.state, anode_exit=st.exit, classification=cls, npu_seconds=npu_s,
+                    note=rec.note, result=result))
+                rec.spec = T.retry_spec(spec)
+                rec.phase, rec.result, rec.classification, rec.note = "planned", None, None, None
                 self.store.save_trial(rec)
                 self.save()
                 self.event("trial_retry", trial=spec.trial_id, attempt=rec.spec.attempt)

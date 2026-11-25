@@ -261,6 +261,21 @@ Classification = Literal["ok", "infra_failed", "server_failed", "startup_timeout
                          "bench_failed", "degenerate_output", "accuracy_failed", "overtime"]
 
 
+class AttemptRecord(_M):
+    """A failed attempt of a trial, kept when the trial is resubmitted (addition)."""
+
+    attempt: int
+    job_name: str | None = None
+    output_dir: str
+    finished: str | None = None
+    anode_state: str | None = None
+    anode_exit: int | None = None
+    classification: str | None = None
+    npu_seconds: float = 0.0
+    note: str | None = None
+    result: TrialResult | None = None
+
+
 class TrialRecord(_M):
     spec: TrialSpec
     job_name: str | None = None
@@ -275,6 +290,7 @@ class TrialRecord(_M):
     infra_attempts: int = 0
     decision: str | None = None
     note: str | None = None
+    previous_attempts: list[AttemptRecord] = []  # addition: failed attempts, oldest first
 
 
 class Measurement(_M):

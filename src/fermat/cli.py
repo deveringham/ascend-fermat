@@ -383,7 +383,8 @@ def cmd_noise(a) -> int:
             print(f"waiting {a.gap_hours:g} h before job {i + 1}")
             time.sleep(a.gap_hours * 3600)
         for attempt in range(NOISE_ATTEMPTS):
-            spec = spec.model_copy(update={"attempt": attempt})
+            if attempt:
+                spec = T.retry_spec(spec)
             rel = T.outbox_rel(spec)
             (code / rel).parent.mkdir(exist_ok=True)
             (code / rel).write_text(spec.model_dump_json(indent=1))

@@ -122,6 +122,14 @@ def confirm_spec(cfg: Config, sid: str, tid: str, inc_label: str, inc: Effective
                  benches=cfg.measure.benches_per_server, accuracy=_acc(cfg, [cand_label], list(acc_sets)))
 
 
+def retry_spec(spec: TrialSpec) -> TrialSpec:
+    """The next attempt after an infrastructure failure. Each attempt writes to its own directory (attempt 0:
+    trials/<id>, attempt n: trials/<id>/a<n>), so a failed attempt's result.json and logs survive the retry."""
+    base = spec.output_dir.removesuffix(f"/a{spec.attempt}") if spec.attempt else spec.output_dir
+    n = spec.attempt + 1
+    return spec.model_copy(update={"attempt": n, "output_dir": f"{base}/a{n}"})
+
+
 def outbox_rel(spec: TrialSpec) -> str:
     """Where a trial's spec is written for the node (synced by anode). Carries the session id: concurrent
     coordinators in one checkout (two sessions, a session and `fermat noise`) reuse trial ids."""
