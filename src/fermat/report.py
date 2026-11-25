@@ -196,4 +196,40 @@ def write_report(store: SessionStore, cfg, st: SessionState, allow, *, versions:
           f"- `fermat report {st.session_id}` regenerates this file", ""]
     path = store.root / "report.md"
     path.write_text("\n".join(L))
+    (store.root / "report.json").write_text(json.dumps(
+        report_doc(cfg, st, cands, trials, versions=versions, allow_hash=allow.hash, command=cmd, env=sc.env),
+        indent=1, sort_keys=True, default=str))
     return path
+
+
+REPORT_SCHEMA = 1
+CANDIDATE_FIELDS = ("cycle", "stage", "screen_gain", "gain", "ci95", "decision", "decision_reason", "failure_class",
+                    "failure_hint", "accuracy_delta_points", "lesson", "screen_trial", "confirm_trial")
+
+
+def report_doc(cfg, st: SessionState, cands, trials, *, versions: dict, allow_hash: str, command: list[str],
+               env: dict) -> dict:
+    """report.json (spec 2 §7.2): report.md's content as data; the stable contract for later tools."""
+    from .kb import PROTOCOL
+
+    def cand(r) -> dict:
+        ch = r.change
+        return {"id": ch.id, "kind": ch.kind, "parent": ch.parent, "proposer": ch.proposer, "title": ch.title,
+                "hypothesis": ch.hypothesis, "predicted_gain_pct": ch.predicted_gain_pct, "risk": ch.risk,
+                "delta": ch.delta().model_dump(), **{k: getattr(r, k, None) for k in CANDIDATE_FIELDS}}
+
+    return {
+        "schema": REPORT_SCHEMA, "protocol": PROTOCOL, "session_id": st.session_id, "stop_reason": st.stop_reason,
+        "model": {"path": cfg.model.path, "family": cfg.model.family, "moe": cfg.model.moe, "mla": cfg.model.mla},
+        "workload": cfg.workload.model_dump(), "objective": cfg.objective.primary, "proposer": cfg.proposer.kind,
+        "policy": cfg.accuracy.policy, "versions": versions, "allowlist_hash": allow_hash,
+        "stock": st.stock.model_dump() if st.stock else None, "final": st.final, "incumbent": st.incumbent,
+        "cumulative_gain": st.cumulative_gain, "final_command": {"argv": command, "env": dict(sorted(env.items()))},
+        "budget": {"used": st.budgets.model_dump(), "limits": cfg.budget.model_dump()}, "cycles": st.cycle,
+        "candidates": [cand(r) for r in cands],
+        "infra_events": [{"trial": t.spec.trial_id, "kind": t.spec.kind, "resubmissions": t.infra_attempts,
+                          "classification": t.classification,
+                          "attempts": [p.model_dump(exclude={"result"}) for p in t.previous_attempts]}
+                         for t in trials if t.infra_attempts or t.classification == "infra_failed"],
+        "profile_summary": None, "sweep": None,  # filled once N1's profiling and SWEEP land
+    }

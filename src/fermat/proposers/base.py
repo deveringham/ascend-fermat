@@ -39,6 +39,7 @@ class Proposal:
     hypothesis: str
     predicted_gain_pct: float | None = None
     risk: str = "medium"
+    proposer: str | None = None  # overrides the proposer's name (e.g. "kb:recipe" warm-start candidates)
 
 
 class Proposer(Protocol):

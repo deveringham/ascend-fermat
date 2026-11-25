@@ -141,6 +141,7 @@ class BudgetCfg(_S):
 class ProposerCfg(_S):
     kind: Literal["llm", "random", "tpe"] = "llm"
     seed: int = 0  # addition: seed for random/tpe and the fake provider
+    kb_warm_start: bool = True  # spec 2 §7.1: first PLAN re-tests the closest KB recipe (LLM proposer only)
 
 
 class EffortCfg(_S):

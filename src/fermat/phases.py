@@ -22,6 +22,7 @@ from .measure import stats
 from .measure.decide import decide, slo_check
 from .models import (AttemptRecord, CandidateRecord, ChangeSet, EffectiveConfig, Measurement, SetOutcome, TrialRecord,
                      TrialResult, TrialSpec)
+from .proposers import recipe
 from .proposers.base import Proposal, ProposalContext
 from .proposers.llm import LLMBudgetExceeded, LLMProposer, LLMSession, analyst, template_lesson
 from .space import feasibility as feas
@@ -507,7 +508,11 @@ class Coordinator:
         self.check_stop()
         ctx = self.context(vetoes)
         k = self.cfg.budget.candidates_per_cycle
-        proposals = self.proposer.propose(ctx, k)
+        recipes = []
+        if (st.cycle == 1 and not cs.replanned and self.cfg.proposer.kb_warm_start
+                and isinstance(self.proposer, LLMProposer)):  # random/tpe baselines stay pure (spec 2 §7.1)
+            recipes = recipe.proposals(ctx.kb_hits, max_n=min(2, k))
+        proposals = recipes + (self.proposer.propose(ctx, k - len(recipes)) if k > len(recipes) else [])
         parse_rej = getattr(self.proposer, "rejected_at_parse", [])
         if parse_rej:
             st.last_gate_rejections = [f"malformed candidate {x}" for x in parse_rej]
@@ -518,7 +523,7 @@ class Coordinator:
             ch = ChangeSet(id=cid, kind="config", parent=st.incumbent, title=p.title[:80],
                            hypothesis=p.hypothesis[:600], predicted_gain_pct=p.predicted_gain_pct,
                            risk=p.risk if p.risk in ("low", "medium", "high") else "medium",
-                           proposer=self.proposer.name, **p.delta.model_dump())
+                           proposer=p.proposer or self.proposer.name, **p.delta.model_dump())
             self.store.save_candidate(CandidateRecord(change=ch, cycle=st.cycle))
             new_ids.append(cid)
         cs.candidates += new_ids

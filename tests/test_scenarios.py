@@ -32,6 +32,11 @@ def test_random_session_finds_planted_region(workdir, harvest):
     # cudagraph_mode FULL, +4% planted, and FINALIZE measures +2.7%).
     assert st.final["gain"] > 0.02
     assert (c.store.root / "report.md").exists()
+    doc = json.loads((c.store.root / "report.json").read_text())  # spec 2 §7.2
+    assert doc["schema"] == 1 and doc["protocol"] == 2 and doc["session_id"] == st.session_id
+    assert doc["final"]["gain"] == st.final["gain"] and doc["incumbent"] == st.incumbent
+    assert {x["id"] for x in doc["candidates"]} == {r.change.id for r in c.store.candidates()}
+    assert doc["final_command"]["argv"][:2] == ["vllm", "serve"]
 
 
 def test_fake_llm_two_cycles_keep_and_reject(workdir, harvest):
@@ -214,3 +219,35 @@ def test_baseline_failure_stops(workdir, harvest, monkeypatch):
     c, _ = open_synthetic(cfg, workdir, harvest)
     st = c.run()
     assert st.stop_reason == "baseline_failed" and st.done
+
+
+def test_kb_warm_start_retests_recipe(workdir, harvest):
+    """Spec 2 §7.1: the first PLAN adds the closest protocol-2 KB recipe (full kept stack, largest change)."""
+    cfg = make_cfg(proposer={"kind": "llm"}, budget={"max_cycles": 1, "npu_hours": 20.0})
+    script = {"planner": [{"analysis": "", "stop_suggestion": None, "candidates": [
+        {"title": "planner idea", "hypothesis": "h", "predicted_gain_pct": 1, "risk": "low",
+         "changes": [{"key": "server_args.max-num-seqs", "value_json": "128"}]}]}]}
+    (workdir / "s.json").write_text(json.dumps(script))
+    cfg.llm.fake_script = str(workdir / "s.json")
+    c, _ = open_synthetic(cfg, workdir, harvest, seed=2, cv=0.005)
+    wl = {"isl": cfg.workload.isl, "osl": cfg.workload.osl, "concurrency": cfg.workload.concurrency,
+          "tp": cfg.workload.tp}
+    base = {"session_id": "past-1", "model": {"name": c.model_name, "family": cfg.model.family}, "workload": wl,
+            "versions": c.versions(), "outcome": "kept", "protocol": 2}
+    empty = {"server_args": {}, "env": {}, "compilation_config": {}, "additional_config": {}}
+    c.kb.append([
+        dict(base, id="k1", created="2026-11-01T00:00:00Z", gain=0.05, lesson="task queue helps",
+             change=dict(empty, env={"TASK_QUEUE_ENABLE": "1"})),
+        dict(base, id="k2", created="2026-11-01T01:00:00Z", gain=0.02,
+             change=dict(empty, server_args={"async-scheduling": True})),
+        dict(base, id="k3", created="2026-11-01T02:00:00Z", gain=0.30, protocol=1, session_id="old",
+             change=dict(empty, env={"VLLM_ASCEND_ENABLE_NZ": "2"}))])  # protocol 1: never a recipe
+    c.run()
+    by = {r.change.title: r for r in c.store.candidates()}
+    stack, single = by["KB recipe: kept stack of past-1"], by["KB recipe: largest kept change of past-1"]
+    assert stack.change.proposer == single.change.proposer == "kb:recipe"
+    assert stack.change.env == {"TASK_QUEUE_ENABLE": "1"} and stack.change.server_args == {"async-scheduling": True}
+    assert single.change.env == {"TASK_QUEUE_ENABLE": "1"} and not single.change.server_args
+    assert "planner idea" in by and len(by) == 3  # candidates_per_cycle 3 = 2 recipes + 1 planner candidate
+    assert not any("ENABLE_NZ" in str(r.change.env) for r in by.values())
+    assert stack.screen_gain is not None  # went through the normal screen like any candidate

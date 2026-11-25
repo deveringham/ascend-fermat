@@ -539,3 +539,13 @@ def test_outbox_names_carry_the_session_id():
     b = T.screen_spec(cfg, "dsv2-rnd-20261119T130000", "t0001", "c", EffectiveConfig())
     assert T.outbox_rel(a) != T.outbox_rel(b)
     assert T.outbox_rel(a.model_copy(update={"attempt": 1})).endswith("-t0001-a1.json")
+
+
+def test_recipe_proposals_filtering():
+    from fermat.proposers import recipe
+    ch = {"server_args": {}, "env": {"A": "1"}, "compilation_config": {}, "additional_config": {}}
+    hit = {"id": "x", "session_id": "s", "outcome": "kept", "_level": 2, "protocol": 2, "gain": 0.04, "change": ch}
+    assert [p.title for p in recipe.proposals([hit])] == ["KB recipe: kept stack of s"]  # one change: no single
+    assert recipe.proposals([dict(hit, _level=4)]) == []  # family without matching versions
+    assert recipe.proposals([dict(hit, protocol=1)]) == [] and recipe.proposals([dict(hit, outcome="rejected")]) == []
+    assert recipe.proposals([hit], max_n=0) == []
