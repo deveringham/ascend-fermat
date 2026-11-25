@@ -13,8 +13,9 @@ Project specifics:
 
 ## ascend-fermat
 
-The spec is `ascend-fermat.md` (normative). Stage A (config tuning) is implemented; stages B/C are
-reserved interfaces.
+The spec is `ascend-fermat.md` (normative). Stage A (config tuning) is implemented. `ascend-fermat-2.md`
+(draft, 2026-11-25) extends it toward Hyperloom parity: protocol v2, profiling, source patches (stage B),
+kernels (stage C), enablement; it replaces spec 1 §15-16. Milestones N0-N6 are in its §18.
 
 - `src/fermat/` — coordinator (Python >= 3.11; pydantic, anthropic, openai, optuna).
   `phases.py` is the phase machine; `session.py` wires it; `cli.py` is the `fermat` command.
