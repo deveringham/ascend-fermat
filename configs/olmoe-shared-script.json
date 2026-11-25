@@ -1,0 +1,6 @@
+{"planner": [{"analysis": "Scripted for the shared-node test (acceptance 5).",
+              "candidates": [{"title": "Larger prefill token budget (8192)",
+                              "hypothesis": "Known to advance on OLMoE (olmoe-calib c0003, +5.8% confirmed).",
+                              "changes": [{"key": "server_args.max-num-batched-tokens", "value_json": "8192"}],
+                              "predicted_gain_pct": 5.0, "risk": "low"}],
+              "stop_suggestion": null}]}

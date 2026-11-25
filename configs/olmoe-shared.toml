@@ -1,0 +1,51 @@
+# Shared-node test (spec §17.5 test 5), staged on a confirm trial. A screening trial starts one server, right
+# after anode has seen its device free, so a foreign process cannot be observed there; a confirm trial starts
+# four servers in sequence and the driver checks for foreign processes before each. A dummy torch_npu job is
+# started on the confirm trial's device while its first server runs; expected: infra_failed (foreign), retried,
+# the candidate not blamed. The scripted planner proposes a change known to advance on OLMoE (calib c0003).
+# Shortened benches and accuracy sets: this checks behaviour, not throughput.
+[session]
+name = "olmoe-shared"
+
+[node]
+mode = "remote"
+npus = "0-3"
+max_parallel = 2
+trial_venv = "~/moe-reliability-ascend/.venv"   # read-only fallback (§9.5) until setup-venv
+startup_timeout_min = 20
+poll_seconds = 20
+
+[model]
+path = "/home/dylan/.cache/huggingface/hub/models--allenai--OLMoE-1B-7B-0924/snapshots/6d84c48581ece794365f2b8e9cfb043c68ade9c5"
+served_name = "model"
+trust_remote_code = true
+family = "olmoe"
+moe = true
+mla = false
+
+[workload]
+isl = 1024
+osl = 256
+concurrency = 32
+num_prompts = 320
+screen_num_prompts = 64
+warmup_prompts = 32
+tp = 1
+max_model_len = 2048
+
+[accuracy]
+proxy_size = 100
+heldout_size = 200
+
+[budget]
+npu_hours = 2.0
+wall_hours = 3.0
+max_cycles = 1
+candidates_per_cycle = 1
+
+[proposer]
+kind = "llm"
+
+[llm]
+provider = "fake"
+fake_script = "configs/olmoe-shared-script.json"
