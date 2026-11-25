@@ -160,6 +160,14 @@ def write_report(store: SessionStore, cfg, st: SessionState, allow, *, versions:
         L.append("(none)")
     L.append("")
 
+    # ------------------------------------------------------------ profile
+    if st.profile_summary:
+        from fermat_node.profile import render
+        trial = st.profile_trials.get(st.profile_for or "", "?")
+        L += ["## Profile summary", "",
+              f"torch_npu profile of `{st.profile_for}` (trial {trial}); raw trace under "
+              f"`raw/{st.session_id}/{trial}/` on the node.", "", render(st.profile_summary, n=15), ""]
+
     # ------------------------------------------------------------ sweep
     if st.sweep is not None:
         L += ["## Concurrency sweep", ""]
@@ -248,5 +256,6 @@ def report_doc(cfg, st: SessionState, cands, trials, *, versions: dict, allow_ha
                           "classification": t.classification,
                           "attempts": [p.model_dump(exclude={"result"}) for p in t.previous_attempts]}
                          for t in trials if t.infra_attempts or t.classification == "infra_failed"],
-        "profile_summary": None, "sweep": st.sweep,  # profile summary: once N1's profiling lands
+        "profile": {"config": st.profile_for, "trials": st.profile_trials, "summary": st.profile_summary},
+        "sweep": st.sweep,
     }

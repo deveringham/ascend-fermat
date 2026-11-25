@@ -129,6 +129,15 @@ class MeasureCfg(_S):
         return v
 
 
+class ProfileCfg(_S):
+    """PROFILE phase (spec 2 §6). One profile trial costs about one screen."""
+    enabled: bool = False
+    after_keep: bool = False
+    num_prompts: int = Field(32, ge=1)
+    top_ops: int = Field(25, ge=1)
+    export_timeout_s: int = Field(900, ge=60)
+
+
 class SweepCfg(_S):
     """Concurrency sweep after FINALIZE (spec 1 §8, spec 2 §6.4). Descriptive; never decides anything."""
     enabled: bool = False
@@ -187,6 +196,7 @@ class Config(_S):
     measure: MeasureCfg = MeasureCfg()
     budget: BudgetCfg = BudgetCfg()
     sweep: SweepCfg = SweepCfg()
+    profile: ProfileCfg = ProfileCfg()
     proposer: ProposerCfg = ProposerCfg()
     llm: LLMCfg = LLMCfg()
 

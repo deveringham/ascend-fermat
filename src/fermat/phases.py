@@ -432,10 +432,44 @@ class Coordinator:
         st.incumbent_measurement = st.stock
         self.log(f"baseline: {st.stock.metric} {st.stock.mean:.1f} "
                  f"(instances {[round(x, 1) for x in st.stock.instance_means]})")
+        self.set_phase("PROFILE")
+
+    def p_profile(self) -> None:
+        """Profile the incumbent (stock here) once before the first cycle (spec 2 §6.3)."""
+        if self.cfg.profile.enabled:
+            self.run_profile()
         self.set_phase("CYCLE")
 
-    def p_profile(self) -> None:  # milestone M4
-        self.set_phase("CYCLE")
+    def run_profile(self) -> None:
+        """One profile trial of the incumbent; its summary feeds the digest. Never a measurement; a failure only
+        costs the profile (a warning), never the session."""
+        st = self.state
+        key = st.incumbent or "stock"
+        if st.profile_for == key:
+            return
+        eff = effective_of(self.store, st.incumbent) if st.incumbent else EffectiveConfig()
+        if key not in st.profile_trials:
+            probe = T.profile_spec(self.cfg, st.session_id, "t0000", key, eff)
+            try:
+                self.check_trial_budget([probe])
+            except StopSession:
+                st.warnings.append(f"profile of {key} skipped: not enough NPU budget")
+                st.profile_for = key
+                self.save()
+                return
+            st.profile_trials[key] = self.new_tid()
+            self.save()
+        spec = T.profile_spec(self.cfg, st.session_id, st.profile_trials[key], key, eff)
+        rec = self.run_trials([spec])[spec.trial_id]
+        summary = rec.result.profile_summary if rec.result is not None else None
+        if rec.classification == "ok" and summary and summary.get("top_ops"):
+            st.profile_summary = summary
+            self.event("profiled", config=key, trial=spec.trial_id, coverage=summary.get("coverage"))
+        else:
+            st.warnings.append(f"profile of {key} ({spec.trial_id}) gave no summary: {rec.classification}"
+                               + (f"; {'; '.join(summary.get('warnings') or [])}" if summary else ""))
+        st.profile_for = key
+        self.save()
 
     def p_sweep(self) -> None:
         """Concurrency ladder for stock and the incumbent (spec 1 §8, spec 2 §6.4); descriptive only."""
@@ -483,6 +517,8 @@ class Coordinator:
         st = self.state
         if st.cycle_state is None:
             self.check_stop(before_plan=True)
+            if self.cfg.profile.enabled and self.cfg.profile.after_keep and st.incumbent:
+                self.run_profile()  # re-profile a new incumbent (spec 2 §6.3); no-op if already profiled
             st.cycle += 1
             st.cycle_state = CycleState(cycle=st.cycle)
             self.save()
@@ -517,7 +553,7 @@ class Coordinator:
             cycle=st.cycle, seed=self.cfg.proposer.seed, incumbent_id=st.incumbent, incumbent=inc,
             allowlist=self.allow, history=hist, seen_configs=seen, rejection_reasons=list(st.last_gate_rejections),
             budget_remaining=self.budget_remaining(), feasibility=self.feasibility(inc).estimates,
-            kb_hits=kb_hits, lessons=list(st.lessons), vetoes=vetoes or [],
+            kb_hits=kb_hits, lessons=list(st.lessons), vetoes=vetoes or [], profile_summary=st.profile_summary,
             is_feasible=lambda e: (lambda f: (f.feasible, f.reasons))(self.feasibility(e)),
             policy=self.cfg.accuracy.policy, screen_band=self.screen_band())
 

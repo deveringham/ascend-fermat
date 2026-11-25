@@ -542,7 +542,7 @@ def cmd_start(a) -> int:
     if a.sweep:
         cfg.sweep.enabled = True
     if a.profile:
-        print("note: --profile arrives with spec 2 milestone N1 profiling; ignored")
+        cfg.profile.enabled = True
     code, data = roots(cfg)
     resuming = None if a.new else find_unfinished(data / cfg.session.data_root, cfg.session.name)
     if not resuming:

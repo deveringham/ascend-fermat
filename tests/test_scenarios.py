@@ -281,3 +281,26 @@ def test_sweep_skipped_when_budget_short(workdir, harvest):
     assert st.done and st.sweep["skipped"].startswith("sweep skipped") and not st.sweep_trials
     assert all(t.spec.kind != "sweep" for t in c.store.trials())
     assert "Skipped: sweep skipped" in (c.store.root / "report.md").read_text()
+
+
+def test_profile_phase_feeds_digest_and_reprofiles_after_keep(workdir, harvest):
+    """Spec 2 §6.3: PROFILE after BASELINE; after_keep re-profiles a new incumbent; the planner's digest has the
+    rendered profile table; profile trials never enter a measurement."""
+    cfg = make_cfg(proposer={"kind": "llm"}, budget={"max_cycles": 2, "npu_hours": 30.0, "plateau_cycles": 5},
+                   profile={"enabled": True, "after_keep": True})
+    script = {"planner": [{"analysis": "", "stop_suggestion": None, "candidates": [
+        {"title": "task queue 1", "hypothesis": "h", "predicted_gain_pct": 5, "risk": "low",
+         "changes": [{"key": "env.TASK_QUEUE_ENABLE", "value_json": "\"1\""}]}]}] * 2}
+    (workdir / "s.json").write_text(json.dumps(script))
+    cfg.llm.fake_script = str(workdir / "s.json")
+    c, _ = open_synthetic(cfg, workdir, harvest, seed=2, cv=0.005)
+    st = c.run()
+    assert "stock" in st.profile_trials and c.store.load_trial(st.profile_trials["stock"]).spec.kind == "profile"
+    if st.incumbent:
+        assert st.incumbent in st.profile_trials and st.profile_for in (st.incumbent, "stock")
+    assert st.profile_summary["top_ops"][0]["op_type"] == "GroupedMatmul"
+    digests = [p.read_text() for p in (c.store.root / "llm").rglob("*planner*")]
+    assert any("| GroupedMatmul | MIX_AIC | 49.0% |" in d for d in digests)
+    assert all(t.spec.kind != "profile" for t in c.store.trials() if t.spec.trial_id == st.stock_trial)
+    assert "## Profile summary" in (c.store.root / "report.md").read_text()
+    assert json.loads((c.store.root / "report.json").read_text())["profile"]["summary"] == st.profile_summary

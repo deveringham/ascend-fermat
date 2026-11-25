@@ -549,3 +549,52 @@ def test_recipe_proposals_filtering():
     assert recipe.proposals([dict(hit, _level=4)]) == []  # family without matching versions
     assert recipe.proposals([dict(hit, protocol=1)]) == [] and recipe.proposals([dict(hit, outcome="rejected")]) == []
     assert recipe.proposals([hit], max_n=0) == []
+
+
+# ------------------------------------------------------------------ profile summary (spec 2 §6.2)
+
+
+def _profile_tree(tmp_path, files=("op_statistic.csv", "kernel_details.csv", "step_trace_time.csv"), done=True):
+    import shutil
+    d = tmp_path / "prof" / "dp0_pp0_tp0_rank0_1_ascend_pt" / "ASCEND_PROFILER_OUTPUT"
+    d.mkdir(parents=True)
+    for f in files:
+        shutil.copy(FIX / "profiles" / "olmoe-graph" / f, d / f)
+    if done:
+        (d / "analyse.done").write_text("")
+    return tmp_path / "prof"
+
+
+def test_profile_summary_real_olmoe_capture(tmp_path):
+    from fermat_node import profile
+    s = profile.summarize(str(_profile_tree(tmp_path)))
+    assert s["warnings"] == [] and s["ranks"] == 1
+    top = {a["op_type"]: a for a in s["top_ops"]}
+    assert s["top_ops"][0]["op_type"] == "GroupedMatmul" and top["GroupedMatmul"]["core"] == "MIX_AIC"
+    assert abs(top["GroupedMatmul"]["share"] - 0.49413) < 5e-4  # op_statistic.csv Ratio(%) 49.413
+    assert abs(top["FusedInferAttentionScore"]["share"] - 0.18216) < 5e-4
+    assert top["GroupedMatmul"]["shapes"] and top["GroupedMatmul"]["shapes"][0]["total_us"] > 0
+    assert 0.9 < s["coverage"] <= 1.0
+    assert abs(s["step"]["compute_us"] - 1299779.141) < 1 and abs(s["step"]["free_us"] - 705813.03) < 1
+    assert 0.7 < s["graph_share"] < 1.0  # most decode kernels of the slice ran in captured graphs
+    text = profile.render(s)
+    assert "| GroupedMatmul | MIX_AIC | 49.4% |" in text and "idle 35%" in text
+
+
+def test_profile_summary_columns_match_full_header():
+    """The trimmed fixture keeps the parser's columns; the full header proves they exist in the real file."""
+    from fermat_node import profile
+    hdr = (FIX / "profiles" / "olmoe-graph" / "kernel_details.header.csv").read_text().strip().split(",")
+    for c in (profile.K_TYPE, profile.K_NAME, profile.K_CORE, profile.K_DUR, profile.K_SHAPES, profile.K_DTYPES,
+              profile.K_MODEL):
+        assert c in hdr
+
+
+def test_profile_summary_missing_pieces_warn(tmp_path):
+    from fermat_node import profile
+    s = profile.summarize(str(_profile_tree(tmp_path, files=("op_statistic.csv",), done=False)))
+    assert s["top_ops"] and s["step"] is None and s["graph_share"] is None
+    assert any("analyse.done" in w for w in s["warnings"]) and any("kernel_details" in w for w in s["warnings"])
+    empty = profile.summarize(str(tmp_path / "nothing"))
+    assert empty["top_ops"] == [] and "no ASCEND_PROFILER_OUTPUT" in empty["warnings"][0]
+    assert profile.render(empty).startswith("(no profile")

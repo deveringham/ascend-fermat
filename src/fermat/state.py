@@ -88,6 +88,9 @@ class SessionState(BaseModel):
     final_trial: str | None = None
     final: dict | None = None
     sweep_trials: dict[str, str] = {}  # arm label -> trial id (spec 2 §6.4)
+    profile_trials: dict[str, str] = {}  # profiled config ("stock" or candidate id) -> trial id (spec 2 §6.3)
+    profile_for: str | None = None  # the config the current profile_summary describes
+    profile_summary: dict | None = None
     sweep: dict | None = None
     stop_requested: bool = False
     stop_reason: str | None = None

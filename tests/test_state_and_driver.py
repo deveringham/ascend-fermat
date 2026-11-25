@@ -238,6 +238,21 @@ def test_driver_completions_fallback_for_base_models(tmp_path):
     assert r["arms"][0]["accuracy"]["sets"]["proxy"]["accuracy"] > 30  # fake answers ~60% correctly
 
 
+def test_driver_profile_trial(tmp_path):
+    """Spec 2 §6.1: the driver adds --profiler-config, brackets the bench with /start_profile and /stop_profile,
+    keeps the raw trace under raw/<session>/<trial>/ and writes profile_summary.json into the trial dir."""
+    cfg = make_cfg(workload={"warmup_prompts": 2}, profile={"num_prompts": 4, "top_ops": 5})
+    spec = T.profile_spec(cfg, "s", "t0009", "stock", EffectiveConfig())
+    r = _run_driver(tmp_path, spec)
+    assert r["status"] == "ok" and r["complete"]
+    ps = r["profile_summary"]
+    assert ps["top_ops"][0]["op_type"] == "GroupedMatmul" and len(ps["top_ops"]) == 5 and not ps["warnings"]
+    assert (tmp_path / spec.output_dir / "profile_summary.json").exists()
+    assert list((tmp_path / "raw" / "s" / "t0009").glob("*_ascend_pt/ASCEND_PROFILER_OUTPUT/analyse.done"))
+    log = (tmp_path / spec.output_dir / "server-0.log").read_text()
+    assert "profiler-config" not in json.dumps(json.loads(log.split("config ", 1)[1].splitlines()[0]))
+
+
 def test_driver_server_failure_recorded(tmp_path):
     cfg = make_cfg(workload={"num_prompts": 10, "warmup_prompts": 2})
     bad = materialize(ConfigDelta(server_args={"gpu-memory-utilization": 0.95, "max-num-seqs": 512}))

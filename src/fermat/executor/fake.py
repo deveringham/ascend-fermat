@@ -217,7 +217,20 @@ class FakeExecutor:
                     self._logprobs(acc, cfg, wl["seed"], instance=len(ao["accuracy"]["logprob_repeats"]) + 1))
         arms_out = list(out.values())
         status = "ok" if all(a["status"] == "ok" for a in arms_out) else "partial"
+        prof = None
+        if spec.get("kind") == "profile" and status == "ok":  # spec 2 §6.2 shape, synthetic numbers
+            graph = cfgs[spec["arms"][0]["label"]].get("server_args", {}).get("enforce-eager") is not True
+            prof = {"schema": 1, "ranks": 1, "warnings": [], "coverage": 0.96, "device_total_us": 1.3e6,
+                    "graph_share": 0.8 if graph else 0.0, "by_core": {"MIX_AIC": 0.7, "AI_CORE": 0.15},
+                    "step": {"compute_us": 1.3e6, "communication_us": 0.0, "free_us": 0.7e6 if graph else 6.8e6,
+                             "stage_us": 2.0e6 if graph else 8.1e6, "steps": 1},
+                    "top_ops": [{"op_type": "GroupedMatmul", "core": "MIX_AIC", "count": 4320, "total_us": 6.5e5,
+                                 "share": 0.49, "shapes": [{"input_shapes": "32,2048;64,2048,1024", "dtypes": "BF16",
+                                                            "count": 100, "total_us": 1e4}]},
+                                {"op_type": "FusedInferAttentionScore", "core": "MIX_AIC", "count": 2160,
+                                 "total_us": 2.4e5, "share": 0.18, "shapes": []}]}
         return {"trial_id": spec["trial_id"], "status": status, "arms": arms_out, "benches": benches,
+                "profile_summary": prof,
                 "devices": j["npus"], "npus_start": None, "npus_end": None, "foreign_processes_seen": False,
                 "versions": {"vllm": "0.23.0", "vllm_ascend": "0.23.0", "torch_npu": "2.10.0", "cann": "9.1.0"},
                 "started": _iso(j["start_t"]), "ended": _iso(j["end_t"]), "attempt": spec.get("attempt", 0),

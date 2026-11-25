@@ -149,6 +149,14 @@ def sweep_spec(cfg: Config, sid: str, tid: str, label: str, eff: EffectiveConfig
     return spec
 
 
+def profile_spec(cfg: Config, sid: str, tid: str, label: str, eff: EffectiveConfig) -> TrialSpec:
+    """One instance with the profiler on (spec 2 §6.1). Its bench numbers are never measurements."""
+    arm = Arm(label=label, server=server_config(eff, cfg), order=[0])
+    spec = _spec(cfg, sid, tid, "profile", [arm], num_prompts=cfg.profile.num_prompts, benches=1, accuracy=None)
+    spec.profile = {"top_ops": cfg.profile.top_ops, "export_timeout_s": cfg.profile.export_timeout_s}
+    return spec
+
+
 def rung_prompts(num_prompts: int, prompt_rounds: int, concurrency: int) -> int:
     return max(num_prompts, prompt_rounds * concurrency)
 
@@ -214,4 +222,5 @@ def estimate_seconds(spec: TrialSpec, *, startup_s: float = 300.0, out_tok_s: fl
             probe = 30 + 0.5 * spec.accuracy.logprob_n
             reps = max(len(a.order) for a in spec.arms) if spec.accuracy.logprob_all_instances else 1
             acc += probe * reps
-    return spec.n_instances() * per_instance + acc * len(spec.accuracy.arms if spec.accuracy else [])
+    export = 120.0 if spec.kind == "profile" else 0.0  # trace parsing inside /stop_profile (23-35 s measured)
+    return spec.n_instances() * per_instance + acc * len(spec.accuracy.arms if spec.accuracy else []) + export

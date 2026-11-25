@@ -138,6 +138,26 @@ These were checked in the reference trial venv (`~/moe-reliability-ascend/.venv`
 - **Package sizes:** `vllm_ascend` is 78 MB, including compiled parts
   (`vllm_ascend_C.cpython-312-aarch64-linux-gnu.so`, `libvllm_ascend_kernels.so`
   and `_cann_ops_custom/` vendor operators). `vllm` is 578 MB.
+- **Profiling, captured 2026-11-25** (`scripts/probe_profile.py`, OLMoE, job
+  `probe-profile-20261125`; fixture `tests/fixtures/profiles/olmoe-graph/`):
+  - `/stop_profile` returns only after the trace is parsed (23 s in graph mode,
+    35 s eager, for a 16-prompt bench), and the export writes
+    `<torch_profiler_dir>/<rank>_ascend_pt/ASCEND_PROFILER_OUTPUT/analyse.done`.
+    The worker logs "Incorrect schedule: Stop profiler while current state is
+    RECORD", but the tables are complete.
+  - `ASCEND_PROFILER_OUTPUT/` holds `op_statistic.csv` (OP Type, Core Type,
+    Count, Total Time(us), Min/Avg/Max, Ratio(%)), `kernel_details.csv` (Model
+    ID, Name, Type, Accelerator Core, Duration(us), Input Shapes, Input Data
+    Types, …; ~49k rows), `step_trace_time.csv` (Computing,
+    Communication(Not Overlapped), Free, Stage, …), `operator_details.csv`
+    (85k–392k rows), `task_time.csv` and `api_statistic.csv`.
+  - **Graph mode keeps per-op detail.** Ops inside captured ACL graphs are
+    listed individually with the graph's Model ID (622/623); 4294967295 means
+    launched outside a graph. Op totals match eager mode to within 1–5%. The
+    difference is idle device time: Free 0.71 s graph vs 6.79 s eager, at equal
+    Computing (1.30 s).
+  - OLMoE stock decode is dominated by `GroupedMatmul` (49%, MIX_AIC),
+    `FusedInferAttentionScore` (18%) and `MatMulV2` (9%).
 - **CANN 9.1.0 tools:** `msprof` is on PATH (`/usr/local/Ascend/cann-9.1.0/bin`).
   `ascend-toolkit/latest/tools/` has `ascendc_tools`, `msopgen`, `msopprof`,
   `bisheng_compiler`, `mspti`, `msmemscope`, among others.
@@ -265,14 +285,15 @@ instance of the given effective config. The run:
 1. Start the server with the candidate's args plus `--profiler-config`
    `{"profiler": "torch", "torch_profiler_dir": "<raw dir>",
    "torch_profiler_with_stack": false, "torch_profiler_record_shapes": true}`.
-   Iteration-schedule fields are set only after §19.1 is verified.
+   The iteration-schedule fields stay unset: `/start_profile` … `/stop_profile`
+   captures the whole bench (verified, §3.1).
 2. Run the normal warm-up (its own seed, §3.2).
 3. `POST /start_profile`.
 4. Run one bench of `profile.num_prompts` (default 32) at workload
    concurrency, with its own seed.
 5. `POST /stop_profile`.
-6. Wait until the trace export is complete, bounded by `profile.export_timeout_s`
-   (default 900). The completion signal is to be verified (§19.1).
+6. The export completes inside `/stop_profile` (verified, §3.1). The POST's
+   timeout is `profile.export_timeout_s` (default 900).
 7. Parse the tables (§6.2), write `profile_summary.json` into the trial
    directory, stop the server.
 
@@ -285,22 +306,17 @@ profiling perturbs timing. The profiler argument is added by the driver from
 `spec.kind`; it is not part of the effective config, so it never reaches the
 gate, the KB or the report's final command.
 
-**Graph mode.** With captured graphs, per-op detail of the captured region may
-collapse into graph launches (§19.2). If verification shows that, the profile
-trial MUST run two instances:
-
-- instance 0: the effective config as is, for the step timeline;
-- instance 1: the same config plus `--enforce-eager`, for the op breakdown.
-
-The summary labels each section with its source.
+**Graph mode** keeps per-op detail (verified, §3.1), so one instance of the
+effective config is enough. The summary reports `graph_share`: the share of
+kernel time with a graph Model ID.
 
 ### 6.2 Summary format (`fermat_node/profile.py`, stdlib)
 
 `profile_summary.json`:
 
 ```json
-{"schema": 1, "source": {"timeline": "graph", "ops": "eager"},
- "step": {"compute_us": 0, "communication_us": 0, "free_us": 0, "steps": 0},
+{"schema": 1, "graph_share": 0.0, "device_total_us": 0, "ranks": 1,
+ "step": {"compute_us": 0, "communication_us": 0, "free_us": 0, "stage_us": 0, "steps": 0},
  "top_ops": [{"op_type": "MatMulV2", "name": "...", "core": "AI_CORE",
               "count": 0, "total_us": 0, "share": 0.0,
               "shapes": [{"input_shapes": "...", "count": 0, "total_us": 0}]}],
@@ -937,7 +953,8 @@ work is independent of the stage B security design.
 
 ## 19. Facts to verify (do not guess)
 
-1. **Profiler control:**
+1. ~~**Profiler control:**~~ **resolved 2026-11-25** (§3.1). Kept for the
+   record:
    - the semantics of `delay_iterations`, `max_iterations`, `warmup_iterations`,
      `active_iterations` and `wait_iterations` in vLLM 0.23.0, and whether
      `/start_profile` … `/stop_profile` captures everything between them
@@ -950,9 +967,8 @@ work is independent of the stage B security design.
      `*_ascend_pt/ASCEND_PROFILER_OUTPUT/` with `op_statistic.csv`,
      `kernel_details.csv` and `step_trace_time.csv`; verify names and columns
      at `ProfilerLevel.Level1` with `data_simplification=True`).
-2. **Graph mode:** whether ops inside captured ACL graphs (`FULL_AND_PIECEWISE`)
-   appear individually in `kernel_details.csv`, or as graph launches; decides
-   the two-instance profile (§6.1).
+2. ~~**Graph mode:**~~ **resolved 2026-11-25:** ops in captured graphs appear
+   individually (§3.1).
 3. **Overlay:**
    - whether a `PYTHONPATH` entry ahead of site-packages makes the server and
      its spawned EngineCore/worker processes import `vllm_ascend` and `vllm`

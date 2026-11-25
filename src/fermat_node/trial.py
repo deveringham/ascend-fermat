@@ -16,8 +16,9 @@ import signal
 import sys
 import time
 import traceback
+import urllib.request
 
-from . import accuracy, bench, failure
+from . import accuracy, bench, failure, profile
 from .server import Server, device_processes, tool_path, wait_devices_clear
 
 
@@ -66,6 +67,8 @@ class Driver:
         self.spec = spec
         self.code_dir = code_dir
         self.out = os.path.join(project_dir, spec["output_dir"])
+        # raw traces stay on the node (pull_exclude raw/); only the summary comes back (spec 2 §6.1)
+        self.raw = os.path.join(project_dir, "raw", spec.get("session_id", "manual"), spec.get("trial_id", "t"))
         os.makedirs(self.out, exist_ok=True)
         self.result_path = os.path.join(self.out, "result.json")
         if os.path.exists(self.result_path):
@@ -128,6 +131,12 @@ class Driver:
         log_path = os.path.join(self.out, f"server-{global_idx}.log")
         argv = [tool_path("vllm"), "serve", spec["model_path"], "--served-model-name", spec["served_name"],
                 "--host", "127.0.0.1", "--port", str(self.port), "--seed", str(wl["seed"])] + arm["server"]["args"]
+        prof = spec.get("profile") if spec.get("kind") == "profile" else None
+        if prof is not None:  # added by the driver, never part of the effective config (spec 2 §6.1)
+            os.makedirs(self.raw, exist_ok=True)
+            argv += ["--profiler-config", json.dumps({"profiler": "torch", "torch_profiler_dir": self.raw,
+                                                      "torch_profiler_with_stack": False,
+                                                      "torch_profiler_record_shapes": True})]
         self.server = srv = Server(argv, arm["server"].get("env", {}), log_path, self.port)
         srv.start()
         status, secs = srv.wait_ready(spec["startup_timeout_s"])
@@ -153,6 +162,12 @@ class Driver:
                         result_filename=f"warmup-{global_idx}.json", num_prompts=bp["warmup_prompts"],
                         concurrency=bp["concurrency"][0], seed=warm_seed,
                         log_path=os.path.join(self.out, f"bench-{global_idx}.log"), timeout_s=bench_timeout)
+        if prof is not None:
+            err = self.profile_ctl(base_url, "/start_profile", 120)
+            if err:
+                ao.update(status="bench_failed", failure_hint=f"profile_failed: {err}", log_excerpt=srv.log_tail(40))
+                self.stop_server()
+                return
         k = 0
         for conc in bp["concurrency"]:
             for b in range(bp["benches_per_server"]):
@@ -180,6 +195,15 @@ class Driver:
                 parsed.update(arm=label, position=pos, server_instance=global_idx, concurrency=conc)
                 self.result["benches"].append(parsed)
 
+        if prof is not None:
+            err = self.profile_ctl(base_url, "/stop_profile", prof.get("export_timeout_s", 900))
+            if err:
+                ao.update(status="bench_failed", failure_hint=f"profile_failed: {err}", log_excerpt=srv.log_tail(40))
+                self.stop_server()
+                return
+            self.result["profile_summary"] = profile.write(
+                self.raw, os.path.join(self.out, "profile_summary.json"), top_ops=prof.get("top_ops", 25))
+
         plan = spec.get("accuracy")
         if plan and label in plan["arms"]:
             if idx == 0:
@@ -188,6 +212,16 @@ class Driver:
                 # baseline: the stock logprobs of every instance, for the stock-vs-stock noise (§11.3)
                 ao["accuracy"].setdefault("logprob_repeats", []).append(self.run_logprobs(plan, base_url))
         self.stop_server()
+
+    @staticmethod
+    def profile_ctl(base_url: str, path: str, timeout_s: float) -> str:
+        """POST /start_profile or /stop_profile; '' or the error. /stop_profile returns after the export."""
+        try:
+            req = urllib.request.Request(base_url + path, data=b"", method="POST")
+            with urllib.request.urlopen(req, timeout=timeout_s) as r:
+                return "" if r.status == 200 else f"{path} HTTP {r.status}"
+        except (OSError, ValueError) as e:
+            return f"{path}: {e}"
 
     def run_accuracy(self, plan: dict, label: str, base_url: str, ao: dict) -> None:
         client = accuracy.Client(base_url, self.spec["served_name"])

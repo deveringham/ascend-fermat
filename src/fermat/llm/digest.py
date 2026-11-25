@@ -92,7 +92,8 @@ def build(*, cfg, versions: dict, stock: Measurement | None, stock_accuracy: dic
     if feasibility:
         head += ["## Feasibility estimates for the incumbent", json.dumps(feasibility, sort_keys=True)]
     if profile_summary:
-        head += ["## Profile summary", json.dumps(profile_summary, sort_keys=True)[:6000]]
+        from fermat_node.profile import render  # stdlib-only module shared with the node
+        head += ["## Profile summary (torch_npu profiler, one server of the incumbent)", render(profile_summary)]
 
     rej = ["## Rejections from the last gate (fix these)"] + ([f"- {r}" for r in rejection_reasons] or ["(none)"])
     rows = [history_row(r, screen_band) for r in history]

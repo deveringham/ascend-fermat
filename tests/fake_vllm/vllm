@@ -65,6 +65,11 @@ def tokenize(text):
 def serve(argv):
     port = int(opt(argv, "--port", "8000"))
     name = opt(argv, "--served-model-name", "model")
+    prof = None
+    if "--profiler-config" in argv:  # spec 2 §6.1; driver-added, not part of the candidate config
+        i = argv.index("--profiler-config")
+        prof = json.loads(argv[i + 1])
+        argv = argv[:i] + argv[i + 2:]
     cfg = surface.cfg_from_argv(argv[1:], dict(os.environ))
     print(f"INFO fake vllm serve: config {json.dumps(cfg)}", flush=True)
     bad = surface.failure(cfg)
@@ -135,6 +140,22 @@ def serve(argv):
         def do_POST(self):
             n = int(self.headers.get("Content-Length", "0"))
             body = json.loads(self.rfile.read(n) or b"{}")
+            if self.path in ("/start_profile", "/stop_profile"):
+                if prof is None:
+                    self._send(404, {})
+                    return
+                if self.path == "/stop_profile":  # like vllm-ascend: export synchronously, then return
+                    fix = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "fixtures", "profiles",
+                                       "olmoe-graph")
+                    out = os.path.join(prof["torch_profiler_dir"], f"dp0_pp0_tp0_rank0_{os.getpid()}_ascend_pt",
+                                       "ASCEND_PROFILER_OUTPUT")
+                    os.makedirs(out, exist_ok=True)
+                    for f in ("op_statistic.csv", "kernel_details.csv", "step_trace_time.csv"):
+                        with open(os.path.join(fix, f), "rb") as src, open(os.path.join(out, f), "wb") as dst:
+                            dst.write(src.read())
+                    open(os.path.join(out, "analyse.done"), "w").close()
+                self._send(200, {})
+                return
             if self.path == "/v1/chat/completions":
                 if os.environ.get("FAKE_VLLM_NO_CHAT") == "1":
                     self._send(400, {"error": "no chat template"})

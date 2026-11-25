@@ -160,6 +160,7 @@ class TrialSpec(_M):
     served_name: str = "model"
     attempt: int = 0  # results whose attempt differs are stale and ignored
     check_foreign: bool = True  # §9.3 step 1
+    profile: dict | None = None  # kind "profile" (spec 2 §6.1): {"top_ops", "export_timeout_s"}
 
     def n_instances(self) -> int:
         return sum(len(a.order) for a in self.arms)
@@ -251,6 +252,7 @@ class TrialResult(_M):
     npus_start: dict | None = None
     npus_end: dict | None = None
     foreign_processes_seen: bool = False
+    profile_summary: dict | None = None  # kind "profile" (spec 2 §6.2)
     versions: dict[str, str] = {}
     started: str = ""
     ended: str = ""
