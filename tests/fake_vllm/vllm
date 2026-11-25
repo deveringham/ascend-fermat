@@ -177,6 +177,7 @@ def bench(argv):
     with urllib.request.urlopen(base + "/fake/config", timeout=10) as r:
         cfg = json.loads(r.read())
     cv = float(os.environ.get("FAKE_VLLM_CV", "0.01"))
+    seed = int(opt(argv, "--seed", "0"))  # an unsubstituted "{seed}" fails here, like vLLM's argparse would
     m = surface.bench_metrics(cfg, concurrency=int(opt(argv, "--max-concurrency", "32")),
                               num_prompts=int(opt(argv, "--num-prompts", "100")),
                               isl=int(opt(argv, "--random-input-len", "1024")),
@@ -185,7 +186,7 @@ def bench(argv):
     out = os.path.join(opt(argv, "--result-dir", "."), opt(argv, "--result-filename", "bench.json"))
     with open(out, "w") as f:
         json.dump(m, f)
-    print(f"fake bench: output_throughput {m['output_throughput']:.1f}")
+    print(f"fake bench: seed {seed} output_throughput {m['output_throughput']:.1f}")
 
 
 def main():

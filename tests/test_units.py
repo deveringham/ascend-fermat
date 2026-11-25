@@ -10,7 +10,7 @@ from fermat.config import ConfigError, load
 from fermat.kb import KB, admissible
 from fermat.llm import digest
 from fermat.measure.decide import decide, slo_check
-from fermat.measure.stats import accuracy_gate, binom_two_sided, bootstrap_ci, gain, logprob_gate
+from fermat.measure.stats import accuracy_gate, binom_two_sided, gain, instance_ci, logprob_gate, t_quantile
 from fermat.models import (CandidateRecord, ChangeSet, ConfigDelta, EffectiveConfig, Measurement, SetOutcome,
                            TrialResult, TrialSpec)
 from fermat.space import feasibility as feas
@@ -327,11 +327,42 @@ def test_logprob_gate_cases():
     assert ok and abs(d["threshold_nll"] - 0.03) < 1e-9
 
 
-def test_bootstrap_deterministic():
+@pytest.mark.parametrize("df,q", [(1, 12.706), (2, 4.303), (4, 2.776), (10, 2.228), (30, 2.042), (200, 1.972)])
+def test_t_quantile(df, q):
+    assert abs(t_quantile(0.975, df) - q) < 2e-3
+
+
+def test_instance_ci_dsv2_stock_vs_stock():
+    """dsv2lite-rnd-eq t0008 (explicit stock cudagraph_mode vs stock, 2026-11-20): the bootstrap gave
+    [-1.83%, -0.86%]; with the trial's own 2 degrees of freedom the CI includes 0."""
+    a, b = [1020.95, 1013.40], [1002.25, 1004.65]
+    lo, hi = instance_ci(a, b, prior_cv=0.005, prior_df=0)
+    assert -0.035 < lo < -0.025 and 0.0 < hi < 0.006
+    g = gain(sum(a) / 2, sum(b) / 2)
+    assert lo < g < hi
+
+
+def test_instance_ci_pooling_and_prior():
     a, b = [100.0, 101.0], [104.0, 105.5]
-    assert bootstrap_ci(a, b, seed=0) == bootstrap_ci(a, b, seed=0)
-    lo, hi = bootstrap_ci(a, b, seed=0)
-    assert lo <= gain(sum(a) / 2, sum(b) / 2) <= hi and lo > 0
+    alone = instance_ci(a, b, prior_cv=0.005, prior_df=0)
+    pooled = instance_ci(a, b, pool=(10 * 0.005 ** 2, 10), prior_cv=0.005, prior_df=0)
+    prior = instance_ci(a, b, prior_cv=0.005, prior_df=10)
+    assert pooled == prior  # a pool of 10 df at cv 0.005 is the same evidence as the prior
+    assert alone[1] - alone[0] > pooled[1] - pooled[0] > 0  # more degrees of freedom: narrower
+    assert pooled[0] > 0  # +4.5% with cv 0.5%: clearly positive
+    assert instance_ci([100.0], [101.0], prior_cv=0.005, prior_df=0) == (float("-inf"), float("inf"))
+    lo, hi = instance_ci([100.0], [101.0], prior_cv=0.005, prior_df=4)  # one instance per arm: prior only
+    assert lo < 0.01 < hi
+
+
+def test_bench_seeds_distinct_and_paired():
+    from fermat import trials as T
+    warm, seeds = T.bench_seeds(7, [8, 32], 3)
+    assert seeds == [7, 8, 9, 10, 11, 12] and warm not in seeds
+    cfg = make_cfg(measure={"benches_per_server": 2})
+    spec = T.confirm_spec(cfg, "s", "t0001", "stock", EffectiveConfig(), "c0001", EffectiveConfig())
+    bp = spec.bench_plan
+    assert "{seed}" in bp.command and len(set(bp.bench_seeds + [bp.warmup_seed])) == 3
 
 
 @pytest.mark.parametrize("g,ci,acc,slo,expect", [

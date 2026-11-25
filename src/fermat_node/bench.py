@@ -8,7 +8,7 @@ import subprocess
 
 from .server import tool_path
 
-PLACEHOLDERS = ("base_url", "result_dir", "result_filename", "num_prompts", "concurrency")
+PLACEHOLDERS = ("base_url", "result_dir", "result_filename", "num_prompts", "concurrency", "seed")
 
 
 def render(command: list[str], **values: object) -> list[str]:
@@ -51,10 +51,11 @@ def parse_result(doc: dict) -> dict:
 
 
 def run_bench(command: list[str], *, base_url: str, result_dir: str, result_filename: str,
-              num_prompts: int, concurrency: int, log_path: str, timeout_s: float) -> tuple[dict | None, str]:
+              num_prompts: int, concurrency: int, seed: int, log_path: str,
+              timeout_s: float) -> tuple[dict | None, str]:
     """Return (parsed metrics or None, error text)."""
     argv = render(command, base_url=base_url, result_dir=result_dir, result_filename=result_filename,
-                  num_prompts=num_prompts, concurrency=concurrency)
+                  num_prompts=num_prompts, concurrency=concurrency, seed=seed)
     path = os.path.join(result_dir, result_filename)
     if os.path.exists(path):
         os.remove(path)

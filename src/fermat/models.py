@@ -133,8 +133,13 @@ class BenchPlan(_M):
     benches_per_server: int
     concurrency: list[int]  # one entry, or the sweep ladder
     # Fixed bench argv (§11.0) built by the coordinator. The node substitutes only
-    # {base_url} {result_dir} {result_filename} {num_prompts} {concurrency}.
+    # {base_url} {result_dir} {result_filename} {num_prompts} {concurrency} {seed}.
     command: list[str]
+    # Prompt seeds (§11.0): the warm-up and every bench of a server get their own, so no bench re-sends prompts
+    # the server has cached; bench k of every server instance uses bench_seeds[k], keeping instances paired.
+    # Order: concurrency-major, as the driver runs them. Empty in specs written before 2026-11-25.
+    warmup_seed: int | None = None
+    bench_seeds: list[int] = []
 
 
 class TrialSpec(_M):

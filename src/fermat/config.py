@@ -114,6 +114,10 @@ class MeasureCfg(_S):
     benches_per_server: int = Field(2, ge=1)
     confirm_pattern: str = Field("ABBA", pattern=r"^[AB]{2,8}$")
     min_gain: float = Field(0.02, ge=0)  # the noise-study floor; OLMoE measured 2026-11-19
+    # Prior for the between-instance CV in confirm CIs (§11.4), pooled with the session's own instances.
+    # OLMoE noise study 0.0042 (2026-11-19); DeepSeek-V2-Lite stock-vs-stock in confirms 0.0078 (2026-11-25).
+    instance_cv_prior: float = Field(0.005, gt=0)
+    instance_cv_prior_df: int = Field(4, ge=0)
     screen_advance_threshold: float = 0.0
     advance_top: int = Field(2, ge=1)
 

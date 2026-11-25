@@ -143,17 +143,25 @@ class Driver:
 
         base_url = srv.base_url
         bench_timeout = max(900.0, 4.0 * bp["num_prompts"] * wl["osl"] * 0.2 / max(1, min(bp["concurrency"])))
+        # Prompt seeds from the spec (§11.0); specs written before they existed carry a literal --seed.
+        seeds = bp.get("bench_seeds") or []
+        warm_seed = bp.get("warmup_seed")
+        if warm_seed is None:
+            warm_seed = wl["seed"]
         # warm-up, discarded
         bench.run_bench(bp["command"], base_url=base_url, result_dir=self.out,
                         result_filename=f"warmup-{global_idx}.json", num_prompts=bp["warmup_prompts"],
-                        concurrency=bp["concurrency"][0], log_path=os.path.join(self.out, f"bench-{global_idx}.log"),
-                        timeout_s=bench_timeout)
+                        concurrency=bp["concurrency"][0], seed=warm_seed,
+                        log_path=os.path.join(self.out, f"bench-{global_idx}.log"), timeout_s=bench_timeout)
+        k = 0
         for conc in bp["concurrency"]:
             for b in range(bp["benches_per_server"]):
                 fname = f"bench-{global_idx}-c{conc}-{b}.json"
+                seed = seeds[k] if k < len(seeds) else wl["seed"]
+                k += 1
                 parsed, err = bench.run_bench(
                     bp["command"], base_url=base_url, result_dir=self.out, result_filename=fname,
-                    num_prompts=bp["num_prompts"], concurrency=conc,
+                    num_prompts=bp["num_prompts"], concurrency=conc, seed=seed,
                     log_path=os.path.join(self.out, f"bench-{global_idx}.log"), timeout_s=bench_timeout)
                 if parsed is None or parsed["failed"] > 0 or parsed["completed"] < bp["num_prompts"]:
                     if not srv.alive():

@@ -2,6 +2,7 @@
 
 import json
 import os
+import re
 import socket
 import subprocess
 import sys
@@ -193,6 +194,9 @@ def test_driver_confirm_abba_with_accuracy(tmp_path):
     assert r["status"] == "ok" and r["complete"]
     assert [b["position"] for b in r["benches"]] == [0, 0, 1, 1, 2, 2, 3, 3]
     assert [b["arm"] for b in r["benches"][::2]] == ["stock", "c0001", "c0001", "stock"]
+    for i in range(4):  # warm-up and each bench on its own prompts, the same seeds on every instance (§11.0)
+        log = (tmp_path / spec.output_dir / f"bench-{i}.log").read_text()
+        assert re.findall(r"fake bench: seed (\d+)", log) == ["10000", "0", "1"]
     acc = r["arms"][1]["accuracy"]
     assert acc["sets"]["proxy"]["n"] == 20 and not acc["degenerate"] and acc["api"] == "completions"
     assert acc["sets"]["proxy"]["request_errors"] == 0 and acc["sets"]["proxy"]["accuracy"] > 30  # hellaswag

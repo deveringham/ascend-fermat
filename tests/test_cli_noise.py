@@ -68,6 +68,7 @@ def test_noise_resubmits_after_infra_and_ignores_the_disturbed_job(noise_env):
     doc = json.loads(out.read_text())
     assert doc["foreign_processes_seen"] == [False]   # only the clean job's data was used
     assert 0.002 < doc["cv_between_instance"] < 0.01  # the 900 tok/s bench of the disturbed job is not in it
+    assert 0.002 < doc["instance_cv"] < 0.01 and doc["instance_cv_df"] >= 1  # the confirm CI's prior (§11.4)
 
 
 def test_noise_gives_up_after_two_disturbed_attempts(noise_env):

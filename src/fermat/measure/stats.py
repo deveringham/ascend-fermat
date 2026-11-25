@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import math
-import random
 from statistics import mean
 
 from ..models import BenchRun, LogprobOutcome, Measurement, SetOutcome
@@ -36,19 +35,57 @@ def gain(a: float, b: float) -> float:
     return b / a - 1.0 if a > 0 else float("nan")
 
 
-def bootstrap_ci(a_inst: list[float], b_inst: list[float], *, n: int = 2000, seed: int = 0,
-                 level: float = 0.95) -> tuple[float, float]:
-    """95% CI of mean(B)/mean(A) - 1, resampling server instances within each arm."""
-    rng = random.Random(seed)
-    vals = []
-    for _ in range(n):
-        ra = [rng.choice(a_inst) for _ in a_inst]
-        rb = [rng.choice(b_inst) for _ in b_inst]
-        vals.append(mean(rb) / mean(ra) - 1.0)
-    vals.sort()
-    lo = vals[int(math.floor((1 - level) / 2 * n))]
-    hi = vals[min(n - 1, int(math.ceil((1 + level) / 2 * n)) - 1)]
-    return lo, hi
+def _t_cdf(x: float, df: float) -> float:
+    """Student t CDF by Simpson integration of the density (stdlib only; |error| < 1e-9 for df >= 1)."""
+    if x < 0:
+        return 1.0 - _t_cdf(-x, df)
+    c = math.exp(math.lgamma((df + 1) / 2) - math.lgamma(df / 2)) / math.sqrt(df * math.pi)
+    f = lambda t: c * (1 + t * t / df) ** (-(df + 1) / 2)  # noqa: E731
+    n = 2000
+    h = x / n
+    s = f(0) + f(x) + sum((4 if i % 2 else 2) * f(i * h) for i in range(1, n))
+    return 0.5 + s * h / 3
+
+
+def t_quantile(p: float, df: float) -> float:
+    """Inverse of the t CDF for 0.5 < p < 1, by bisection."""
+    lo, hi = 0.0, 1.0
+    while _t_cdf(hi, df) < p:
+        hi *= 2
+    for _ in range(60):
+        mid = (lo + hi) / 2
+        lo, hi = (mid, hi) if _t_cdf(mid, df) < p else (lo, mid)
+    return (lo + hi) / 2
+
+
+def log_ss(values: list[float]) -> tuple[float, int]:
+    """Sum of squares and degrees of freedom of log(values) about their mean (one arm's instance means)."""
+    logs = [math.log(v) for v in values if v > 0]
+    if len(logs) < 2:
+        return 0.0, 0
+    m = mean(logs)
+    return sum((x - m) ** 2 for x in logs), len(logs) - 1
+
+
+def instance_ci(a_inst: list[float], b_inst: list[float], *, pool: tuple[float, int] = (0.0, 0),
+                prior_cv: float, prior_df: int, level: float = 0.95) -> tuple[float, float]:
+    """CI of the gain B/A - 1 from server-instance means (spec 11.4).
+
+    Works on log instance means. The between-instance variance pools (1) `pool`: the summed log sums of squares
+    and degrees of freedom of every arm of the session's other measured confirm/final trials, (2) this trial's
+    two arms, and (3) a prior of `prior_df` degrees of freedom at `prior_cv` (from the noise study). With two
+    instances per arm a trial alone has 2 degrees of freedom, too few to estimate its own noise; the bootstrap
+    used before 2026-11-25 returned only the range of the observed combinations and was far too narrow."""
+    ss_a, df_a = log_ss(a_inst)
+    ss_b, df_b = log_ss(b_inst)
+    ss = pool[0] + ss_a + ss_b + prior_df * prior_cv ** 2
+    df = pool[1] + df_a + df_b + prior_df
+    if df < 1 or not a_inst or not b_inst:
+        return float("-inf"), float("inf")
+    s = math.sqrt(ss / df)
+    d = mean(math.log(v) for v in b_inst) - mean(math.log(v) for v in a_inst)
+    half = t_quantile((1 + level) / 2, df) * s * math.sqrt(1 / len(a_inst) + 1 / len(b_inst))
+    return math.exp(d - half) - 1.0, math.exp(d + half) - 1.0
 
 
 def binom_two_sided(k: int, n: int) -> float:

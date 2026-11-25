@@ -646,7 +646,14 @@ vllm bench serve --backend vllm --base-url http://127.0.0.1:$ANODE_PORT
 ```
 
 `--ignore-eos` fixes the output length, so candidates cannot gain by producing
-shorter outputs. Verify every flag and the result JSON keys
+shorter outputs. **Prompt seeds** (changed 2026-11-25): the warm-up uses
+`seed + 10000` and the k-th bench of a server (concurrency-major order) uses
+`seed + k`; every server instance gets the same list, so instances stay paired.
+Prefix caching is on by default, and with one seed for all of them the warm-up
+was the start of bench 0 and bench 1 replayed bench 0 entirely from cache
+(DeepSeek-V2-Lite: bench 1 +18% over bench 0), which measured a cached workload
+instead of the stated one. The node substitutes `{seed}` from
+`bench_plan.bench_seeds` / `warmup_seed`. Verify every flag and the result JSON keys
 (`output_throughput`, `total_token_throughput`, `request_throughput`,
 `mean_ttft_ms`, `median_ttft_ms`, `p99_ttft_ms`, `mean_tpot_ms`, ...,
 `completed`, `failed`) against the installed vLLM (§19). Per-NPU metrics divide
@@ -768,8 +775,18 @@ label lossy sessions in their title.
   `confirm_pattern` order (default ABBA: four server instances), each with
   `benches_per_server` benches. Accuracy runs on the candidate's first instance.
 - Estimate: `gain = mean(B) / mean(A) − 1` over bench means of the primary
-  metric. 95% CI by bootstrap over server instances (resample instances within
-  each arm, 2000 resamples, fixed seed).
+  metric. **95% CI** (changed 2026-11-25): a t-interval on the difference of
+  the arms' mean log instance means, `exp(d ± t(0.975, ν) · s · √(1/n_A +
+  1/n_B)) − 1`. The between-instance variance `s²` pools the log sums of
+  squares of (1) this trial's two arms, (2) every arm of the session's other
+  measured confirm and final trials, and (3) a prior of
+  `measure.instance_cv_prior_df` degrees of freedom at
+  `measure.instance_cv_prior` (default 0.005 with 4 df; `fermat noise` reports
+  `instance_cv` to set it); ν is the pooled degrees of freedom. The bootstrap
+  over two instances per arm used before only returned the range of the
+  observed combinations: stock-vs-stock instance gaps in DeepSeek confirms had
+  sd 1.1%, and an explicit stock value "confirmed" at −1.35% with a CI
+  excluding 0.
 - **SLO constraints** (if configured): the candidate's p99 TPOT / TTFT means
   must satisfy them; otherwise `reject (slo)`.
 - **Decision:**
@@ -1011,7 +1028,7 @@ out of bounds, forbidden keys, lossy under lossless, string sanitisation,
 nested JSON keys); materialisation of delta chains and de-duplication;
 feasibility on the three vendored model configs; bench result parsing from
 fixture JSON; GSM8K answer extraction, HellaSwag scoring, McNemar and logprob gates (hand-computed cases);
-bootstrap CI determinism; keep/reject/inconclusive table-driven tests; failure
+CI t-quantiles, pooling and prior; keep/reject/inconclusive table-driven tests; failure
 pattern classifier on log fixtures; digest truncation order and size bound; KB
 admission and retrieval levels; state atomic writes and resume reconciliation
 with a scripted executor; providers with mocked transports (Anthropic: parsed

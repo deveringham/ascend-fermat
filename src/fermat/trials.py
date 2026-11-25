@@ -51,12 +51,22 @@ def bench_command(cfg: Config) -> list[str]:
     cmd = ["vllm", "bench", "serve", "--backend", "vllm", "--base-url", "{base_url}",
            "--model", cfg.model.served_name, "--tokenizer", cfg.model.path, "--dataset-name", "random",
            "--random-input-len", str(w.isl), "--random-output-len", str(w.osl), "--ignore-eos",
-           "--num-prompts", "{num_prompts}", "--max-concurrency", "{concurrency}", "--seed", str(w.seed),
+           "--num-prompts", "{num_prompts}", "--max-concurrency", "{concurrency}", "--seed", "{seed}",
            "--percentile-metrics", "ttft,tpot,itl,e2el", "--metric-percentiles", "50,90,99",
            "--save-result", "--result-dir", "{result_dir}", "--result-filename", "{result_filename}"]
     if cfg.model.trust_remote_code:
         cmd.append("--trust-remote-code")
     return cmd
+
+
+WARMUP_SEED_OFFSET = 10_000
+
+
+def bench_seeds(seed: int, concurrency: list[int], benches: int) -> tuple[int, list[int]]:
+    """(warm-up seed, one seed per bench in run order). Prefix caching is on by default, so a bench that
+    re-sent earlier prompts would be served partly from cache (measured 2026-11-25: +18% on DeepSeek-V2-Lite).
+    Distinct seeds give distinct random prompts; the same list on every server keeps instances paired."""
+    return seed + WARMUP_SEED_OFFSET, [seed + k for k in range(len(concurrency) * benches)]
 
 
 def workload(cfg: Config) -> Workload:
@@ -72,12 +82,14 @@ def order_from_pattern(pattern: str) -> tuple[list[int], list[int]]:
 def _spec(cfg: Config, session_id: str, trial_id: str, kind: str, arms: list[Arm], *,
           num_prompts: int, benches: int, accuracy: AccuracyPlan | None,
           concurrency: list[int] | None = None, check_foreign: bool = True) -> TrialSpec:
+    conc = concurrency or [cfg.workload.concurrency]
+    warm_seed, seeds = bench_seeds(cfg.workload.seed, conc, benches)
     return TrialSpec(
         trial_id=trial_id, session_id=session_id, kind=kind, arms=arms, workload=workload(cfg),
         accuracy=accuracy,
         bench_plan=BenchPlan(num_prompts=num_prompts, warmup_prompts=cfg.workload.warmup_prompts,
-                             benches_per_server=benches,
-                             concurrency=concurrency or [cfg.workload.concurrency], command=bench_command(cfg)),
+                             benches_per_server=benches, concurrency=conc, command=bench_command(cfg),
+                             warmup_seed=warm_seed, bench_seeds=seeds),
         output_dir=f"{cfg.session.data_root}/{session_id}/trials/{trial_id}",
         startup_timeout_s=int(cfg.node.startup_timeout_min * 60),
         model_path=cfg.model.path, served_name=cfg.model.served_name, check_foreign=check_foreign)

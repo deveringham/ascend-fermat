@@ -321,6 +321,25 @@ class Coordinator:
             return None
         return stats.measure(rec.result.benches, label, self.metric, arm.server.devices)
 
+    def noise_pool(self, exclude: str) -> tuple[float, int]:
+        """Log sums of squares and degrees of freedom of the instance means of every arm of the session's
+        measured confirm and final trials except `exclude` (§11.4: the between-instance noise estimate)."""
+        ss, df = 0.0, 0
+        for t in self.store.trials():
+            if t.spec.trial_id == exclude or t.spec.kind not in ("confirm", "final") or t.classification != "ok":
+                continue
+            for arm in t.spec.arms:
+                m = self.measure(t, arm.label)
+                if m is not None:
+                    s, d = stats.log_ss(m.instance_means)
+                    ss, df = ss + s, df + d
+        return ss, df
+
+    def gain_ci(self, rec: TrialRecord, ma: Measurement, mb: Measurement) -> tuple[float, float]:
+        mc = self.cfg.measure
+        return stats.instance_ci(ma.instance_means, mb.instance_means, pool=self.noise_pool(rec.spec.trial_id),
+                                 prior_cv=mc.instance_cv_prior, prior_df=mc.instance_cv_prior_df)
+
     def stock_accuracy(self):
         rec = self.store.load_trial(self.state.stock_trial) if self.state.stock_trial else None
         if rec is None or rec.result is None:
@@ -666,7 +685,7 @@ class Coordinator:
                 ma, mb = self.measure(rec, inc_label), self.measure(rec, cid)
                 r.measurement = mb
                 r.gain = stats.gain(ma.mean, mb.mean)
-                r.ci95 = stats.bootstrap_ci(ma.instance_means, mb.instance_means, seed=self.cfg.workload.seed)
+                r.ci95 = self.gain_ci(rec, ma, mb)
                 cand_set = arm.accuracy.sets.get("proxy") if arm and arm.accuracy else None
                 if cand_set is not None and "proxy" in stock_sets:
                     ok, detail = stats.accuracy_gate(stock_sets["proxy"], cand_set,
@@ -803,7 +822,7 @@ class Coordinator:
         if rec.classification == "ok":
             ma, mb = self.measure(rec, "stock"), self.measure(rec, "incumbent")
             final.update(stock=ma.model_dump(), incumbent_measurement=mb.model_dump(), gain=stats.gain(ma.mean, mb.mean),
-                         ci95=stats.bootstrap_ci(ma.instance_means, mb.instance_means, seed=self.cfg.workload.seed))
+                         ci95=self.gain_ci(rec, ma, mb))
             arm = rec.result.arm("incumbent")
             ss = self.stock_sets()
             if arm and arm.accuracy and "heldout" in arm.accuracy.sets and "heldout" in ss:

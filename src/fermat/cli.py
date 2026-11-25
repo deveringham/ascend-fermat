@@ -365,9 +365,10 @@ def _print_result(r: TrialResult) -> None:
 
 
 def cmd_noise(a) -> int:
+    import math
     from statistics import mean
 
-    from .measure.stats import cv, metric_value
+    from .measure.stats import cv, log_ss, metric_value
 
     cfg, _ = load_cfg(a.config, check_env=False)
     code, data = roots(cfg)
@@ -418,15 +419,20 @@ def cmd_noise(a) -> int:
         inst_means.append(ims)
         job_means.append(mean(ims))
     between_inst = mean(cv(x) for x in inst_means) if inst_means else 0.0
+    pooled = [log_ss(x) for x in inst_means]  # §11.4: the confirm CI's prior, pooled over jobs
+    pool_df = sum(d for _, d in pooled)
+    inst_cv = math.sqrt(sum(s for s, _ in pooled) / pool_df) if pool_df else 0.0
     doc = {"metric": metric, "jobs": len(results), "cv_within_instance": mean(within) if within else 0.0,
            "cv_between_instance": between_inst, "cv_between_jobs": cv(job_means),
            "recommended_min_gain": max(0.02, 2 * between_inst),
+           "instance_cv": inst_cv, "instance_cv_df": pool_df,
            "foreign_processes_seen": [r.foreign_processes_seen for r in results],
            "npus_start": [r.npus_start for r in results], "session": sid}
     out = data / cfg.session.data_root / f"{cfg.session.name}-noise.json"
     out.write_text(json.dumps(doc, indent=1))
     print(json.dumps({k: v for k, v in doc.items() if k not in ("npus_start",)}, indent=1))
-    print(f"wrote {out}; set measure.min_gain >= {doc['recommended_min_gain']:.3f}")
+    print(f"wrote {out}; set measure.min_gain >= {doc['recommended_min_gain']:.3f} and "
+          f"measure.instance_cv_prior = {inst_cv:.4f} (instance_cv_prior_df <= {pool_df})")
     return 0
 
 
@@ -442,10 +448,15 @@ def _coordinator(a, cfg: Config, text: str, *, session_id: str | None, new: bool
 def _noise_warning(cfg: Config) -> None:
     p = roots(cfg)[1] / cfg.session.data_root / f"{cfg.session.name}-noise.json"
     if p.exists():
-        rec = json.loads(p.read_text()).get("recommended_min_gain", 0)
+        doc = json.loads(p.read_text())
+        rec = doc.get("recommended_min_gain", 0)
         if cfg.measure.min_gain < rec:
             print(f"warning: measure.min_gain {cfg.measure.min_gain} is below the noise study's "
                   f"recommendation {rec:.3f} ({p.name})")
+        icv = doc.get("instance_cv", 0)
+        if cfg.measure.instance_cv_prior < icv:
+            print(f"warning: measure.instance_cv_prior {cfg.measure.instance_cv_prior} is below the noise "
+                  f"study's between-instance CV {icv:.4f} ({p.name}); confirm CIs will start too narrow")
     else:
         print("warning: no noise study for this target (`fermat noise`); min_gain is unvalidated")
 
