@@ -140,6 +140,9 @@ class BenchPlan(_M):
     # Order: concurrency-major, as the driver runs them. Empty in specs written before 2026-11-25.
     warmup_seed: int | None = None
     bench_seeds: list[int] = []
+    # Sweep: each rung sends max(num_prompts, prompt_rounds x concurrency) prompts, so high rungs reach their
+    # concurrency. 0 = num_prompts for every rung.
+    prompt_rounds: int = 0
 
 
 class TrialSpec(_M):

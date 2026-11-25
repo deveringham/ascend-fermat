@@ -160,6 +160,23 @@ def write_report(store: SessionStore, cfg, st: SessionState, allow, *, versions:
         L.append("(none)")
     L.append("")
 
+    # ------------------------------------------------------------ sweep
+    if st.sweep is not None:
+        L += ["## Concurrency sweep", ""]
+        if st.sweep.get("skipped"):
+            L += [f"Skipped: {st.sweep['skipped']}", ""]
+        else:
+            L += [f"One server per arm, one bench per rung, each rung on its own prompt set; descriptive only "
+                  f"(single runs, no CI).", "",
+                  f"| arm | concurrency | {st.sweep.get('metric', 'metric')} | output tok/s | p50 TPOT ms | "
+                  f"p99 TPOT ms | p50 TTFT ms | p99 TTFT ms |", "|---|---|---|---|---|---|---|---|"]
+            L += [f"| {r['arm']} | {r['concurrency']} | {r['metric']:.1f} | {r['output_throughput']:.1f} | "
+                  f"{r['p50_tpot_ms']:.1f} | {r['p99_tpot_ms']:.1f} | {r['p50_ttft_ms']:.0f} | {r['p99_ttft_ms']:.0f} |"
+                  for r in st.sweep.get("rows", [])]
+            for arm, cls in (st.sweep.get("failed") or {}).items():
+                L.append(f"- {arm}: sweep trial ended {cls}")
+            L.append("")
+
     # ------------------------------------------------------------ infra events
     infra = [t for t in trials if t.infra_attempts or t.classification == "infra_failed"]
     foreign = [t for t in trials if any(r and r.foreign_processes_seen
@@ -231,5 +248,5 @@ def report_doc(cfg, st: SessionState, cands, trials, *, versions: dict, allow_ha
                           "classification": t.classification,
                           "attempts": [p.model_dump(exclude={"result"}) for p in t.previous_attempts]}
                          for t in trials if t.infra_attempts or t.classification == "infra_failed"],
-        "profile_summary": None, "sweep": None,  # filled once N1's profiling and SWEEP land
+        "profile_summary": None, "sweep": st.sweep,  # profile summary: once N1's profiling lands
     }

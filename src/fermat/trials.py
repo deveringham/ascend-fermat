@@ -134,6 +134,25 @@ def confirm_spec(cfg: Config, sid: str, tid: str, inc_label: str, inc: Effective
                  benches=cfg.measure.benches_per_server, accuracy=_acc(cfg, [cand_label], list(acc_sets)))
 
 
+def sweep_ladder(cfg: Config, eff: EffectiveConfig) -> list[int]:
+    """The concurrency ladder capped by the arm's max-num-seqs (vLLM's default 256)."""
+    cap = int(eff.server_args.get("max-num-seqs", 256))
+    return [c for c in cfg.sweep.ladder if c <= cap] or [min(cfg.sweep.ladder)]
+
+
+def sweep_spec(cfg: Config, sid: str, tid: str, label: str, eff: EffectiveConfig) -> TrialSpec:
+    """One instance, one bench per rung, each rung on its own prompt seed (spec 2 §6.4)."""
+    arm = Arm(label=label, server=server_config(eff, cfg), order=[0])
+    spec = _spec(cfg, sid, tid, "sweep", [arm], num_prompts=cfg.sweep.num_prompts, benches=1, accuracy=None,
+                 concurrency=sweep_ladder(cfg, eff))
+    spec.bench_plan.prompt_rounds = cfg.sweep.prompt_rounds
+    return spec
+
+
+def rung_prompts(num_prompts: int, prompt_rounds: int, concurrency: int) -> int:
+    return max(num_prompts, prompt_rounds * concurrency)
+
+
 def retry_spec(spec: TrialSpec) -> TrialSpec:
     """The next attempt after an infrastructure failure. Each attempt writes to its own directory (attempt 0:
     trials/<id>, attempt n: trials/<id>/a<n>), so a failed attempt's result.json and logs survive the retry."""
@@ -183,7 +202,8 @@ def estimate_seconds(spec: TrialSpec, *, startup_s: float = 300.0, out_tok_s: fl
     """Rough running time of a trial, for budgets and --max-time."""
     w, bp = spec.workload, spec.bench_plan
     rate = out_tok_s or max(200.0, 25.0 * min(bp.concurrency))  # tok/s if nothing measured yet
-    per_bench = sum(bp.num_prompts * w.osl / (rate * min(1.0, c / w.concurrency) ** 0.7) for c in bp.concurrency)
+    per_bench = sum(rung_prompts(bp.num_prompts, bp.prompt_rounds, c) * w.osl / (rate * min(1.0, c / w.concurrency) ** 0.7)
+                    for c in bp.concurrency)
     warm = bp.warmup_prompts * w.osl / rate
     per_instance = startup_s + warm + bp.benches_per_server * per_bench + 40  # +stop
     acc = 0.0

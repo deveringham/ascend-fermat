@@ -437,7 +437,44 @@ class Coordinator:
     def p_profile(self) -> None:  # milestone M4
         self.set_phase("CYCLE")
 
-    def p_sweep(self) -> None:  # milestone M4
+    def p_sweep(self) -> None:
+        """Concurrency ladder for stock and the incumbent (spec 1 §8, spec 2 §6.4); descriptive only."""
+        st = self.state
+        if not self.cfg.sweep.enabled or st.stock is None or st.sweep is not None:
+            self.set_phase("REPORT")
+            return
+        arms = [("stock", EffectiveConfig())] + ([("incumbent", effective_of(self.store, st.incumbent))]
+                                                 if st.incumbent else [])
+        if not st.sweep_trials:
+            specs = [T.sweep_spec(self.cfg, st.session_id, "t0000", label, eff) for label, eff in arms]
+            need = sum(self.est(s) * s.devices() for s in specs)
+            left = self.cfg.budget.npu_hours * 3600 - st.budgets.npu_seconds
+            if need > left:
+                st.warnings.append(f"sweep skipped: needs ~{need / 3600:.2f} NPU-h, {max(0, left) / 3600:.2f} left")
+                st.sweep = {"skipped": st.warnings[-1], "rows": []}
+                self.save()
+                self.set_phase("REPORT")
+                return
+            st.sweep_trials = {label: self.new_tid() for label, _ in arms}
+            self.save()
+        specs = [T.sweep_spec(self.cfg, st.session_id, st.sweep_trials[label], label, eff) for label, eff in arms]
+        if self.store.stop_marker():
+            raise StopSession("user", finalize=False)
+        recs = self.run_trials(specs)
+        rows, failed = [], {}
+        for label, _ in arms:
+            rec = recs[st.sweep_trials[label]]
+            if rec.classification != "ok" or rec.result is None:
+                failed[label] = rec.classification
+                continue
+            dev = rec.spec.arms[0].server.devices
+            for b in sorted(rec.result.benches, key=lambda b: b.concurrency):
+                rows.append({"arm": label, "concurrency": b.concurrency,
+                             "metric": stats.metric_value(b, self.metric, dev), "output_throughput": b.output_throughput,
+                             "p50_tpot_ms": b.p50_tpot_ms, "p99_tpot_ms": b.p99_tpot_ms,
+                             "p50_ttft_ms": b.p50_ttft_ms, "p99_ttft_ms": b.p99_ttft_ms})
+        st.sweep = {"rows": rows, "failed": failed, "trials": dict(st.sweep_trials), "metric": self.metric}
+        self.save()
         self.set_phase("REPORT")
 
     # ---------------------------------------------------------------- cycle
@@ -820,7 +857,7 @@ class Coordinator:
         if st.incumbent is None:
             st.final = {"skipped": "no candidate was kept; the stock configuration is the result",
                         "gain": 0.0}
-            self.set_phase("REPORT")
+            self.set_phase("SWEEP")
             return
         if st.final_trial is None:
             st.final_trial = self.new_tid()
@@ -855,7 +892,7 @@ class Coordinator:
                                                "proxy gate before it) and re-run FINALIZE for it")
         st.final = final
         self.save()
-        self.set_phase("REPORT")
+        self.set_phase("SWEEP")
 
     def p_report(self) -> None:
         from .report import write_report

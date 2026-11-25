@@ -129,6 +129,14 @@ class MeasureCfg(_S):
         return v
 
 
+class SweepCfg(_S):
+    """Concurrency sweep after FINALIZE (spec 1 §8, spec 2 §6.4). Descriptive; never decides anything."""
+    enabled: bool = False
+    ladder: list[int] = [1, 4, 16, 32, 64, 128]
+    num_prompts: int = Field(32, ge=1)  # per rung, at least prompt_rounds x concurrency
+    prompt_rounds: int = Field(4, ge=1)
+
+
 class BudgetCfg(_S):
     npu_hours: float = Field(6.0, gt=0)
     wall_hours: float = Field(12.0, gt=0)
@@ -178,6 +186,7 @@ class Config(_S):
     accuracy: AccuracyCfg = AccuracyCfg()
     measure: MeasureCfg = MeasureCfg()
     budget: BudgetCfg = BudgetCfg()
+    sweep: SweepCfg = SweepCfg()
     proposer: ProposerCfg = ProposerCfg()
     llm: LLMCfg = LLMCfg()
 

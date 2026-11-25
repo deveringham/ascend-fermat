@@ -539,8 +539,10 @@ def cmd_start(a) -> int:
         config_mod.validate_environment(cfg, project_root(), check_env=True)
     except ConfigError as e:
         sys.exit(f"fermat: {e}")
-    if a.profile or a.sweep:
-        print("note: --profile and --sweep arrive with milestone M4; ignored")
+    if a.sweep:
+        cfg.sweep.enabled = True
+    if a.profile:
+        print("note: --profile arrives with spec 2 milestone N1 profiling; ignored")
     code, data = roots(cfg)
     resuming = None if a.new else find_unfinished(data / cfg.session.data_root, cfg.session.name)
     if not resuming:

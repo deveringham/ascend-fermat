@@ -251,3 +251,33 @@ def test_kb_warm_start_retests_recipe(workdir, harvest):
     assert "planner idea" in by and len(by) == 3  # candidates_per_cycle 3 = 2 recipes + 1 planner candidate
     assert not any("ENABLE_NZ" in str(r.change.env) for r in by.values())
     assert stack.screen_gain is not None  # went through the normal screen like any candidate
+
+
+def test_sweep_after_finalize(workdir, harvest):
+    """Spec 2 §6.4: SWEEP runs stock and the incumbent over the ladder capped by max-num-seqs; report table."""
+    cfg = make_cfg(budget={"max_cycles": 2, "npu_hours": 30.0, "plateau_cycles": 5},
+                   sweep={"enabled": True, "ladder": [1, 16, 64, 512]})
+    c, ex = open_synthetic(cfg, workdir, harvest, seed=1)
+    st = c.run()
+    assert st.done and st.sweep and not st.sweep.get("skipped")
+    rows = st.sweep["rows"]
+    arms = {"stock"} | ({"incumbent"} if st.incumbent else set())
+    assert {r["arm"] for r in rows} == arms
+    assert sorted(r["concurrency"] for r in rows if r["arm"] == "stock") == [1, 16, 64]  # 512 > max-num-seqs 256
+    sweep_specs = [c.store.load_trial(t).spec for t in st.sweep_trials.values()]
+    assert all(s.kind == "sweep" and s.bench_plan.prompt_rounds == 4 for s in sweep_specs)
+    assert len(set(sweep_specs[0].bench_plan.bench_seeds)) == 3  # each rung on its own prompts
+    report = (c.store.root / "report.md").read_text()
+    assert "## Concurrency sweep" in report and "| stock | 64 |" in report
+    assert json.loads((c.store.root / "report.json").read_text())["sweep"]["rows"] == rows
+
+
+def test_sweep_skipped_when_budget_short(workdir, harvest):
+    cfg = make_cfg(budget={"max_cycles": 1, "npu_hours": 20.0}, sweep={"enabled": True})
+    c, ex = open_synthetic(cfg, workdir, harvest, seed=1)
+    est = c.est
+    c.est = lambda spec: 1e9 if spec.kind == "sweep" else est(spec)  # a sweep that cannot fit
+    st = c.run()
+    assert st.done and st.sweep["skipped"].startswith("sweep skipped") and not st.sweep_trials
+    assert all(t.spec.kind != "sweep" for t in c.store.trials())
+    assert "Skipped: sweep skipped" in (c.store.root / "report.md").read_text()

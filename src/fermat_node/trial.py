@@ -159,11 +159,12 @@ class Driver:
                 fname = f"bench-{global_idx}-c{conc}-{b}.json"
                 seed = seeds[k] if k < len(seeds) else wl["seed"]
                 k += 1
+                n_prompts = max(bp["num_prompts"], bp.get("prompt_rounds", 0) * conc)  # sweep rungs (spec 2 §6.4)
                 parsed, err = bench.run_bench(
                     bp["command"], base_url=base_url, result_dir=self.out, result_filename=fname,
-                    num_prompts=bp["num_prompts"], concurrency=conc, seed=seed,
+                    num_prompts=n_prompts, concurrency=conc, seed=seed,
                     log_path=os.path.join(self.out, f"bench-{global_idx}.log"), timeout_s=bench_timeout)
-                if parsed is None or parsed["failed"] > 0 or parsed["completed"] < bp["num_prompts"]:
+                if parsed is None or parsed["failed"] > 0 or parsed["completed"] < n_prompts:
                     if not srv.alive():
                         hint, tail = srv.diagnose()
                         ao.update(status="server_failed", failure_hint=hint, log_excerpt=tail)

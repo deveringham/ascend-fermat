@@ -87,6 +87,8 @@ class SessionState(BaseModel):
     lessons: list[dict] = []  # [{"cid", "cycle", "lesson", "confidence"}], latest last
     final_trial: str | None = None
     final: dict | None = None
+    sweep_trials: dict[str, str] = {}  # arm label -> trial id (spec 2 §6.4)
+    sweep: dict | None = None
     stop_requested: bool = False
     stop_reason: str | None = None
     est: dict = {}  # learned estimates: startup_s, out_tok_s, acc_s_per_q
