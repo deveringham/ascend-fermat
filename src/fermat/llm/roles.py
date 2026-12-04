@@ -15,6 +15,7 @@ from typing import Annotated, Literal
 from pydantic import BaseModel, BeforeValidator
 
 from ..models import ConfigDelta
+from .specialist import PatchRequest
 from ..proposers.base import Proposal
 from ..proposers.random import set_leaf
 
@@ -45,6 +46,11 @@ class PlannerOutput(BaseModel):
     candidates: list[ProposedChange]
     stop_suggestion: str | None
 
+
+
+class PlannerOutputWithPatches(PlannerOutput):
+    """Planner schema when stage B is enabled (spec 2 §10.4)."""
+    patch_requests: list["PatchRequest"] = []
 
 
 class CriticVerdict(BaseModel):
@@ -109,3 +115,6 @@ def delta_to_items(delta: ConfigDelta) -> list[dict]:
 
 def prompt(name: str) -> str:
     return resources.files("fermat.prompts").joinpath(f"{name}.md").read_text()
+
+
+PlannerOutputWithPatches.model_rebuild()

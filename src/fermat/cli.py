@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import re
 import os
 import shlex
 import shutil
@@ -21,6 +22,10 @@ from .models import ConfigDelta, EffectiveConfig, TrialResult
 from .state import SessionStore, find_unfinished, new_session_id
 
 DEFAULT_REFERENCE_VENV = "~/moe-reliability-ascend/.venv"
+DEFAULT_TRIAL_VENV = "~/fermat-trial-venv"
+# triton-ascend is not on PyPI; the reference project's uv.lock installs it from this page, a flat list of wheels
+# (find-links format, not a PEP 503 index; checked 2026-12-03).
+DEFAULT_FIND_LINKS = "https://mirrors.huaweicloud.com/ascend/repos/pypi/triton-ascend/"
 NOISE_ATTEMPTS = 2  # per noise job: one resubmission after infra trouble
 
 
@@ -74,8 +79,18 @@ def confirm_cost(text: str, yes: bool) -> None:
 def session_cost_statement(cfg: Config) -> str:
     b = cfg.budget
     llm = f" and up to ${b.llm_usd:g} of LLM calls" if cfg.proposer.kind == "llm" and cfg.llm.provider != "fake" else ""
-    return (f"This session may use up to {b.npu_hours:g} NPU-hours on devices {cfg.node.npus} "
+    text = (f"This session may use up to {b.npu_hours:g} NPU-hours on devices {cfg.node.npus} "
             f"(at most {cfg.node.max_parallel} at once), up to {b.wall_hours:g} h wall time{llm}.")
+    if cfg.patch.enabled:
+        from .approval import SANDBOX_NOTE
+
+        text += (f"\nSource patches are enabled: up to {cfg.patch.requests_per_cycle} LLM-written diff(s) per cycle. "
+                 + ("Each waits for your approval (`fermat approvals`, `fermat approve`); with nothing else left "
+                    f"to do the session waits up to {cfg.patch.approval_wait_hours:g} h for you. "
+                    if cfg.patch.require_approval else
+                    "WARNING: patch.require_approval = false: LLM-written code will run WITHOUT your review. ")
+                 + SANDBOX_NOTE)
+    return text
 
 
 def check_startup_budget(cfg: Config) -> None:
@@ -174,6 +189,8 @@ def cmd_doctor(a) -> int:
     for sub in DATA_DIRS:
         good &= _check(*_manifest_ok(code / "data" / sub))
     good &= _check(*_exclude_ok(code, cfg))
+    if cfg.patch.enabled:
+        good &= _check(*_mirror_ok(cfg))
     print("node:")
     probe = ("import importlib.metadata as m, os, sys\n"
              "v = {}\n"
@@ -198,6 +215,22 @@ def cmd_doctor(a) -> int:
         good &= _check(*_llm_ok(cfg))
     print("all checks passed" if good else "some checks FAILED")
     return 0 if good else 1
+
+
+def _mirror_ok(cfg: Config) -> tuple[bool, str, str]:
+    """Stage B needs a verified source mirror of the installed versions (spec 2 §8)."""
+    from .source import find_mirror
+
+    label = "source mirror for patches"
+    hp = harvest_path(cfg)
+    if not hp.exists():
+        return False, label, f"no harvest at {hp} (run `fermat harvest`, then `fermat source sync`)"
+    versions = json.loads(hp.read_text()).get("versions") or {}
+    m = find_mirror(roots(cfg)[1] / cfg.session.data_root / "source", versions)
+    if m is None:
+        return False, label, f"none for vllm {versions.get('vllm')} / vllm_ascend {versions.get('vllm_ascend')} " \
+                             "(run `fermat source sync`)"
+    return True, label, f"{m.root} ({len(m.files('vllm'))} + {len(m.files('vllm_ascend'))} files)"
 
 
 def _same_path(a: str, b: str) -> bool:
@@ -233,10 +266,11 @@ def _exclude_ok(code: Path, cfg: Config) -> tuple[bool, str, str]:
     pats = [x.strip() for x in p.read_text().splitlines() if x.strip() and not x.startswith("#")]
     dr = cfg.session.data_root.strip("/")
     has_runs = any(x.strip("/") == dr for x in pats)
+    has_raw = any(x.strip("/") == "raw" for x in pats)  # profiler traces live only on the node (spec 2 §6.1)
     outbox_excluded = any(".fermat-outbox" in x for x in pats)
-    ok = has_runs and not outbox_excluded
-    return ok, ".anode/exclude", (f"/{dr}/ excluded: {has_runs}; .fermat-outbox excluded: {outbox_excluded} "
-                                  "(must be: yes / no)")
+    ok = has_runs and has_raw and not outbox_excluded
+    return ok, ".anode/exclude", (f"/{dr}/ excluded: {has_runs}; /raw/ excluded: {has_raw}; .fermat-outbox "
+                                  f"excluded: {outbox_excluded} (must be: yes / yes / no)")
 
 
 def _llm_ok(cfg: Config) -> tuple[bool, str, str]:
@@ -260,17 +294,38 @@ def _llm_ok(cfg: Config) -> tuple[bool, str, str]:
 
 def cmd_setup_venv(a) -> int:
     cfg, _ = load_cfg(a.config, check_env=False)
+    ref, new = a.reference, (a.target or cfg.node.trial_venv)
+    a.find_links = a.find_links or [DEFAULT_FIND_LINKS]
+    if _same_path(ref, new):
+        # 2026-12-03: with node.trial_venv still on the read-only fallback, this used to run `uv venv` on the
+        # reference venv itself (uv refused, as it already existed). Never write to the reference.
+        sys.exit(f"fermat: the target venv {new} is the reference venv; pass --target (e.g. "
+                 f"{DEFAULT_TRIAL_VENV}) or set node.trial_venv to a new path")
     ex = executor_for(cfg)
-    ref, new = a.reference, cfg.node.trial_venv
     out = f"{cfg.session.data_root}/setup-venv"
+    idx = " ".join(f"--find-links {shlex.quote(u)}" for u in a.find_links)
     # Fixed script; only config paths (validated by the user, not by a proposer) are interpolated, quoted.
     script = (f"set -e; REF={shlex.quote(ref)}; NEW={shlex.quote(new)}; "
               'REF="${REF/#\\~/$HOME}"; NEW="${NEW/#\\~/$HOME}"; '
               f'mkdir -p "$ANODE_PROJECT_DIR/{out}"; F="$ANODE_PROJECT_DIR/{out}/freeze.txt"; '
-              'uv pip freeze --python "$REF/bin/python" > "$F"; '
+              # A freeze lists every package: install exactly those pins (--no-deps; the reference venv may
+              # hold pins its own metadata calls inconsistent, e.g. contourpy 1.4.0 with numpy 1.26.4), and
+              # leave out the reference project's own editable/local packages.
+              'uv pip freeze --python "$REF/bin/python" | grep -v -e "^-e " -e " @ file:" > "$F"; '
               'PY=$("$REF/bin/python" -c "import sys; print(sys.version.split()[0])"); '
-              'uv venv --python "$PY" "$NEW"; '
-              'uv pip install --python "$NEW/bin/python" -r "$F"; '
+              # Re-runs may replace only a venv this command made (marker written right after creation).
+              'if [ -e "$NEW" ] && [ ! -f "$NEW/.fermat-setup-venv" ]; then '
+              'echo "fermat: $NEW exists and was not made by fermat setup-venv; not touching it" >&2; exit 3; fi; '
+              'uv venv --clear --python "$PY" "$NEW"; touch "$NEW/.fermat-setup-venv"; '
+              f'uv pip install --python "$NEW/bin/python" --no-deps {idx} -r "$F"; '
+              # Distributions that install the same files (triton and triton-ascend both write triton/): the
+              # install order decides which copy survives. Reinstall the reference's winners last, then check.
+              'SITE() { "$1/bin/python" -c "import sysconfig; print(sysconfig.get_paths()[\'purelib\'])"; }; '
+              'OV="$ANODE_CODE_DIR/src/fermat_node/venv_overlap.py"; '
+              'W=$("$NEW/bin/python" "$OV" winners "$(SITE "$REF")" "$(SITE "$NEW")"); '
+              f'if [ -n "$W" ]; then echo "reinstalling last: $W"; '
+              f'uv pip install --python "$NEW/bin/python" --no-deps --reinstall {idx} $W; fi; '
+              '"$NEW/bin/python" "$OV" check "$(SITE "$REF")" "$(SITE "$NEW")"; '
               '"$NEW/bin/python" -c "import vllm, vllm_ascend; print(\'ok\', vllm.__version__)"')
     confirm_cost(f"setup-venv runs one CPU-only anode job (no NPUs) that creates {new} from a freeze of {ref}.",
                  a.yes)
@@ -284,7 +339,8 @@ def cmd_setup_venv(a) -> int:
               f"Fallback (spec §9.5): set node.trial_venv = \"{DEFAULT_REFERENCE_VENV}\" (used read-only) and "
               f"venv = {DEFAULT_REFERENCE_VENV} in .anode/config.")
         return 1
-    print(f"created {new}. Set `venv = {new}` in .anode/config so vendor custom operators are found.")
+    print(f"created {new}. Set node.trial_venv = \"{new}\" in the configs and `venv = {new}` in .anode/config "
+          f"so vendor custom operators are found.")
     return 0
 
 
@@ -302,15 +358,45 @@ def cmd_harvest(a) -> int:
     return 1 if warns else 0
 
 
-def cmd_trial(a) -> int:
-    cfg, _ = load_cfg(a.config, check_env=False)
+def _manual_patches(cfg: Config, harvest: dict, specs: list[str]) -> tuple[list, list[str]]:
+    """`--patch REPO:FILE` (the user's own diffs): sealed Patch objects with pre-images, or gate reasons.
+    The same diff gate as a session (spec 2 §15) applies; approval does not, as the user runs the trial."""
+    from .models import Patch
+    from .source import find_mirror
+    from .space.patches import PatchPolicy, gate_patch
+
+    if not specs:
+        return [], []
+    mirror = find_mirror(roots(cfg)[1] / cfg.session.data_root / "source", harvest.get("versions"))
+    if mirror is None:
+        return [], ["no verified source mirror for the harvested versions (run `fermat source sync`)"]
+    policy = PatchPolicy.load(project_root() / "space" / "patch_policy.toml")
+    out, reasons = [], []
+    for spec in specs:
+        repo, _, path = spec.partition(":")
+        if repo not in ("vllm", "vllm_ascend") or not path:
+            return [], [f"--patch {spec}: expected vllm:FILE or vllm_ascend:FILE"]
+        p = Patch(repo=repo, base_version=mirror.versions[repo], diff=Path(path).read_text(), origin="specialist")
+        p = p.sealed()
+        g = gate_patch(p, out, mirror, policy)
+        reasons += [f"patch {Path(path).name}: {r}" for r in g.reasons]
+        out.append(p.model_copy(update={"preimages": g.preimages}))
+    return out, reasons
+
+
+def _manual_change(cfg: Config, change: str, patches: list[str] | None = None):
+    """Gate and feasibility-check a `--change` delta (same rules as a session); exit on rejection."""
     from .space.allowlist import Allowlist, coerce_enum_types, gate, materialize
     from .space.feasibility import check
 
     allow = Allowlist.load(project_root() / "space" / "allowlist.toml")
     harvest = get_harvest(cfg)
     allow.apply_harvest(harvest)
-    delta = coerce_enum_types(ConfigDelta.model_validate(json.loads(a.change or "{}")), allow)
+    delta = coerce_enum_types(ConfigDelta.model_validate(json.loads(change or "{}")), allow)
+    pl, preasons = _manual_patches(cfg, harvest, patches or [])
+    if preasons:
+        sys.exit("fermat: patch rejected:\n  " + "\n  ".join(preasons))
+    delta = delta.model_copy(update={"patches": pl})
     eff = materialize(delta)
     reasons, _lossy = gate(eff, allow, policy=cfg.accuracy.policy)
     mf = harvest["models"][cfg.model.path]
@@ -318,15 +404,16 @@ def cmd_trial(a) -> int:
               osl=cfg.workload.osl, concurrency=cfg.workload.concurrency, default_tp=cfg.workload.tp,
               n_npus=len(cfg.node.npu_list))
     if reasons or not f.feasible:
-        print("fermat: change rejected:\n  " + "\n  ".join(reasons + f.reasons), file=sys.stderr)
-        return 1
-    code, data = roots(cfg)
-    sid = new_session_id(f"{cfg.session.name}-manual")
-    spec = T.manual_spec(cfg, sid, "t0001", a.kind, "stock" if delta.is_empty() else "manual", eff,
-                         with_accuracy=a.accuracy)
+        sys.exit("fermat: change rejected:\n  " + "\n  ".join(reasons + f.reasons))
+    return delta, eff
+
+
+def _run_manual(cfg: Config, sid: str, spec, yes: bool, what: str) -> TrialResult | None:
+    """Submit one manual trial job, wait for it, and return its result (None: no result.json)."""
     est = T.estimate_seconds(spec)
-    confirm_cost(f"This trial uses {spec.devices()} NPU(s) from {cfg.node.npus} for about {est / 60:.0f} min "
-                 f"(--max-time {max(900, 2 * est) / 60:.0f} min).", a.yes)
+    confirm_cost(f"This {what} uses {spec.devices()} NPU(s) from {cfg.node.npus} for about {est / 60:.0f} min "
+                 f"(--max-time {max(900, 2 * est) / 60:.0f} min).", yes)
+    code, data = roots(cfg)
     store = SessionStore(data / cfg.session.data_root / sid)
     store.root.mkdir(parents=True, exist_ok=True)
     ex = executor_for(cfg)
@@ -343,9 +430,49 @@ def cmd_trial(a) -> int:
     if not p.exists():
         print(f"fermat: no result (anode state {st.state}, exit {st.exit})", file=sys.stderr)
         print(ex.log_tail(JobHandle(name=name), 60))
+        return None
+    return TrialResult.model_validate_json(p.read_text())
+
+
+def cmd_trial(a) -> int:
+    cfg, _ = load_cfg(a.config, check_env=False)
+    delta, eff = _manual_change(cfg, a.change, a.patch)
+    sid = new_session_id(f"{cfg.session.name}-manual")
+    spec = T.manual_spec(cfg, sid, "t0001", a.kind, "stock" if delta.is_empty() else "manual", eff,
+                         with_accuracy=a.accuracy)
+    r = _run_manual(cfg, sid, spec, a.yes, "trial")
+    if r is None:
         return 1
-    r = TrialResult.model_validate_json(p.read_text())
     _print_result(r)
+    return 0 if r.status == "ok" else 1
+
+
+def cmd_profile(a) -> int:
+    """One manual profile trial (spec 2 §14.1): prints the summary and writes it to
+    runs/<name>-profile.json. Its bench numbers are never measurements."""
+    from fermat_node.profile import render
+
+    cfg, _ = load_cfg(a.config, check_env=False)
+    delta, eff = _manual_change(cfg, a.change)
+    sid = new_session_id(f"{cfg.session.name}-profile")
+    label = "stock" if delta.is_empty() else "manual"
+    spec = T.profile_spec(cfg, sid, "t0001", label, eff)
+    r = _run_manual(cfg, sid, spec, a.yes, "profile trial")
+    if r is None:
+        return 1
+    _print_result(r)
+    s = r.profile_summary or {}
+    if not s.get("top_ops"):
+        print("fermat: the profile trial gave no summary: " + "; ".join(s.get("warnings") or ["none returned"]),
+              file=sys.stderr)
+        return 1
+    out = roots(cfg)[1] / cfg.session.data_root / f"{cfg.session.name}-profile.json"
+    out.write_text(json.dumps({"session": sid, "config": label, "change": json.loads(a.change or "{}"),
+                               "raw": f"raw/{sid}/{spec.trial_id}/", "summary": s}, indent=1))
+    print(render(s, n=25))
+    print(f"coverage {s.get('coverage', 0):.1%}, graph share {s.get('graph_share') or 0:.1%}; wrote {out}")
+    for w in s.get("warnings", []):
+        print(f"warning: {w}")
     return 0 if r.status == "ok" else 1
 
 
@@ -359,6 +486,15 @@ def _print_result(r: TrialResult) -> None:
             line += " accuracy " + ", ".join(f"{k} {v.accuracy:.1f}%" for k, v in a.accuracy.sets.items())
             line += f" (api {a.accuracy.api}, degenerate {a.accuracy.degenerate})"
         print(line)
+        if a.overlay:  # spec 2 §9.3: which processes imported the patched copy
+            ev = a.overlay.get("evidence") or {}
+            for pkg, rows in (ev.get("markers") or {}).items():
+                print(f"    overlay {pkg}: {len(rows)} import(s) by pid(s) {sorted({r['pid'] for r in rows})}, "
+                      f"all from the overlay: {all(r['overlay'] for r in rows)}")
+            for pkg, paths in (ev.get("maps") or {}).items():
+                print(f"    overlay {pkg}: compiled extensions mapped: {paths[:4]}")
+            for prob in ev.get("problems") or []:
+                print(f"    overlay problem: {prob}")
     for b in r.benches:
         print(f"  bench {b.arm}#{b.server_instance}: out {b.output_throughput:.1f} tok/s, "
               f"p99 TPOT {b.p99_tpot_ms:.1f} ms, p99 TTFT {b.p99_ttft_ms:.1f} ms, {b.completed} ok / {b.failed} failed")
@@ -633,6 +769,166 @@ def cmd_report(a) -> int:
     return 0
 
 
+def cmd_source(a) -> int:
+    """`fermat source sync` (spec 2 §8): export the trial venv's vllm / vllm_ascend .py files on the node,
+    pull them, and verify every file against its distribution's RECORD."""
+    from .source import MirrorError, unpack_and_verify
+
+    cfg, _ = load_cfg(a.config, check_env=False)
+    code, data = roots(cfg)
+    ex = executor_for(cfg)
+    stamp = time.strftime("%Y%m%dT%H%M%S", time.gmtime())
+    rel = f"{cfg.session.data_root}/source/export-{stamp}"
+    name = f"{cfg.session.name}-source-{stamp}"
+    print(f"source sync: submitting {name} (no NPUs) for {cfg.node.trial_venv}")
+    ex.submit(JobRequest(name=name, argv=[trial_python(cfg), "-m", "fermat_node.source", rel], npus_any=0,
+                         max_time_s=1800, port=False, snapshot=True))
+    st = wait_job(ex, name, 10)
+    if st.state != "done":
+        print(ex.log_tail(JobHandle(name=name), 60))
+        sys.exit(f"fermat: source export job ended in state {st.state} (exit {st.exit})")
+    d = ex.fetch(JobHandle(name=name), rel)
+    meta = json.loads((d / "source.json").read_text())
+    try:
+        dest = unpack_and_verify(d / "source.tar.gz", meta, data / cfg.session.data_root / "source")
+    except MirrorError as e:
+        sys.exit(f"fermat: source sync failed: {e}")
+    shutil.rmtree(d, ignore_errors=True)
+    man = json.loads((dest / "mirror.json").read_text())
+    for pkg, info in man["packages"].items():
+        print(f"  {pkg} {info['version']}: {info['files']} .py files verified against RECORD "
+              f"(editable: {info['editable']}, venv and job dir on one filesystem: {info['same_fs_as_job_dir']})")
+    print(f"mirror: {dest}")
+    return 0
+
+
+def cmd_approvals(a) -> int:
+    """`fermat approvals [SESSION]` (spec 2 §16): pending (or all) approval items with their diffs."""
+    from .approval import SANDBOX_NOTE, ApprovalQueue, render
+
+    data_root = project_root() / a.data_root
+    sids = [a.session] if a.session else sorted(p.name for p in data_root.iterdir() if (p / "approvals").is_dir()) \
+        if data_root.exists() else []
+    shown = 0
+    for sid in sids:
+        for item in ApprovalQueue(data_root / sid).items():
+            if a.all or item.state == "pending":
+                print(render(item, diffs=not a.brief))
+                print()
+                shown += 1
+    if not shown:
+        print("no pending approvals" if not a.all else "no approval items")
+        return 0
+    print(SANDBOX_NOTE)
+    print("Approve with `fermat approve SESSION ID [--note TEXT]`, decline with `fermat decline SESSION ID --note "
+          "TEXT` (the note is shown to the planner).")
+    return 0
+
+
+def cmd_decide(a) -> int:
+    """`fermat approve` / `fermat decline` (spec 2 §16): records the user, the time and the exact hashes."""
+    from .approval import SANDBOX_NOTE, ApprovalQueue, render
+
+    root = project_root() / a.data_root / a.session
+    if not root.exists():
+        sys.exit(f"fermat: no session {a.session} under {a.data_root}/")
+    q = ApprovalQueue(root)
+    try:
+        item = q.get(a.id)
+    except KeyError:
+        sys.exit(f"fermat: no approval item {a.id} in {a.session}")
+    approve = a.cmd == "approve"
+    if approve and not a.yes:
+        print(render(item))
+        print()
+        print(SANDBOX_NOTE)
+        confirm_cost(f"Approve {a.id} ({len(item.patches)} patch(es)) to run in trial jobs on the node?", False)
+    try:
+        item = q.decide(a.id, approve, note=a.note or "")
+    except ValueError as e:
+        sys.exit(f"fermat: {e}")
+    print(f"{item.id} {item.state} by {item.decision.by} at {item.decision.at}; hashes "
+          f"{', '.join(h[:12] for h in item.decision.hashes)}")
+    return 0
+
+
+def cmd_export_patch(a) -> int:
+    """spec 2 §9.7: a kept patch as a diff against the package's repository layout, plus a Markdown note."""
+    from .approval import ApprovalQueue
+
+    cfg, _ = _session_cfg(a.session, a.data_root)
+    store = _find_session(cfg, a.session)
+    if not re.fullmatch(r"c\d{4,}", a.candidate):
+        sys.exit(f"fermat: bad candidate id {a.candidate!r}")
+    try:
+        r = store.load_candidate(a.candidate)
+    except (OSError, ValueError):
+        sys.exit(f"fermat: no candidate {a.candidate} in {a.session}")
+    if not r.change.patches:
+        sys.exit(f"fermat: {a.candidate} carries no source patch")
+    if r.decision != "keep" and not a.any:
+        sys.exit(f"fermat: {a.candidate} was not kept ({r.decision or r.stage}); pass --any to export it anyway")
+    st = store.load_state()
+    h = json.loads((store.root / "harvest.json").read_text()) if (store.root / "harvest.json").exists() else {}
+    out = project_root() / a.out
+    out.mkdir(parents=True, exist_ok=True)
+    stem = out / f"{a.session}-{a.candidate}"
+    diff = "".join(_repo_paths(p.diff, p.repo) for p in r.change.patches)
+    stem.with_suffix(".diff").write_text(diff)
+    item = ApprovalQueue(store.root).get(r.approval) if r.approval else None
+
+    def pct(x):
+        return "-" if x is None else f"{x:+.2%}"
+
+    L = [f"# {r.change.title}", "", f"Session `{a.session}`, candidate `{a.candidate}` (decision: {r.decision}; "
+         f"{r.decision_reason or ''}).", "", "## Hypothesis", "", r.change.hypothesis, ""]
+    if r.specialist:
+        L += ["## Rationale", "", str(r.specialist.get("rationale", "")), "",
+              f"Expected effect: {r.specialist.get('expected_effect', '')}", "",
+              f"Risks: {r.specialist.get('risks', '')}", ""]
+    L += ["## Measurements", "", f"- objective: {cfg.objective.primary}; workload isl {cfg.workload.isl}, "
+          f"osl {cfg.workload.osl}, concurrency {cfg.workload.concurrency}, tp {cfg.workload.tp}; model "
+          f"`{cfg.model.path}`",
+          f"- screen gain vs incumbent `{r.change.parent or 'stock'}`: {pct(r.screen_gain)}",
+          f"- confirmed gain: {pct(r.gain)}, 95% CI "
+          + (f"[{r.ci95[0]:+.2%}, {r.ci95[1]:+.2%}]" if r.ci95 else "-")
+          + f" (trial {r.confirm_trial})"]
+    fin = st.final or {}
+    if fin.get("gain") is not None and a.candidate in st.incumbent_chain:
+        ci = fin.get("ci95")
+        L.append(f"- FINALIZE (whole incumbent chain {st.incumbent_chain} vs stock): {pct(fin['gain'])}"
+                 + (f", 95% CI [{ci[0]:+.2%}, {ci[1]:+.2%}]" if ci else ""))
+    acc = r.accuracy_detail or {}
+    L += ["", "## Accuracy", "", f"- task {acc.get('task')}: passed {acc.get('task_passed')}, "
+          f"delta {r.accuracy_delta_points} points",
+          f"- logprob probes: {json.dumps(acc.get('logprob'))}", "", "## Versions", "",
+          f"`{json.dumps({k: v for k, v in (h.get('versions') or {}).items() if not k.endswith('_dist')}, sort_keys=True)}`",
+          ""]
+    for p in r.change.patches:
+        L.append(f"- {p.repo} {p.base_version} diff sha256 `{p.sha256}` ({p.origin})"
+                 + (f", upstream {p.upstream}" if p.upstream else ""))
+    if item and item.decision:
+        L.append(f"- approved by {item.decision.by} at {item.decision.at}"
+                 + (f": {item.decision.note}" if item.decision.note else ""))
+    L += ["", "The diff's paths are relative to the package's repository root (`git apply` there). fermat never "
+              "opens pull requests itself.", ""]
+    stem.with_suffix(".md").write_text("\n".join(L))
+    print(f"{stem.with_suffix('.diff')}\n{stem.with_suffix('.md')}")
+    return 0
+
+
+def _repo_paths(diff: str, repo: str) -> str:
+    """Package-relative headers (`--- a/ops/x.py`) -> repository-relative (`--- a/vllm_ascend/ops/x.py`)."""
+    out = []
+    for line in diff.splitlines(keepends=True):
+        for tag in ("--- a/", "+++ b/", "--- ", "+++ "):
+            if line.startswith(tag) and not line.startswith(tag + "/dev/null"):
+                line = tag + repo + "/" + line[len(tag):]
+                break
+        out.append(line)
+    return "".join(out)
+
+
 def cmd_kb(a) -> int:
     from .kb import KB
 
@@ -666,6 +962,9 @@ def main(argv: list[str] | None = None) -> int:
     p.set_defaults(fn=cmd_doctor)
     p = with_cfg(sub.add_parser("setup-venv", help="create node.trial_venv from the reference venv (§9.5)"))
     p.add_argument("--reference", default=DEFAULT_REFERENCE_VENV)
+    p.add_argument("--target", help="venv to create (default node.trial_venv)")
+    p.add_argument("--find-links", action="append", default=None,
+                   help=f"additional wheel page (repeatable; default {DEFAULT_FIND_LINKS})")
     p.add_argument("--yes", action="store_true")
     p.set_defaults(fn=cmd_setup_venv)
     p = with_cfg(sub.add_parser("harvest", help="dump versions, CLI options and env registries (§10.1)"))
@@ -684,8 +983,15 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--kind", choices=["screen", "baseline"], default="screen")
     p.add_argument("--change", default="{}", help='JSON delta, e.g. \'{"server_args": {"max-num-seqs": 128}}\'')
     p.add_argument("--accuracy", action="store_true", help="also run the proxy accuracy set")
+    p.add_argument("--patch", action="append", default=[], metavar="REPO:FILE",
+                   help="apply a unified diff to vllm or vllm_ascend through the overlay (spec 2 §9.3); repeatable")
     p.add_argument("--yes", action="store_true")
     p.set_defaults(fn=cmd_trial)
+    p = with_cfg(sub.add_parser("profile", help="one manual profile trial (spec 2 §14.1)"))
+    p.add_argument("--change", default="{}", help="JSON delta to profile instead of stock")
+    p.add_argument("--yes", action="store_true")
+    p.set_defaults(fn=cmd_profile)
+
     p = with_cfg(sub.add_parser("start", help="run a session (foreground; resumable)"))
     p.add_argument("--proposer", choices=["llm", "random", "tpe"])
     p.add_argument("--profile", action="store_true")
@@ -704,6 +1010,37 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("session", nargs="?")
     p.add_argument("--data-root", default="runs")
     p.set_defaults(fn=cmd_status)
+    p = sub.add_parser("approvals", help="list pending approvals of LLM-written code (spec 2 §16)")
+    p.add_argument("session", nargs="?")
+    p.add_argument("--data-root", default="runs")
+    p.add_argument("--all", action="store_true", help="include decided items")
+    p.add_argument("--brief", action="store_true", help="without the diffs")
+    p.set_defaults(fn=cmd_approvals)
+    for name in ("approve", "decline"):
+        p = sub.add_parser(name, help=f"{name} an approval item (spec 2 §16)")
+        p.add_argument("session")
+        p.add_argument("id")
+        p.add_argument("--note")
+        p.add_argument("--data-root", default="runs")
+        if name == "approve":
+            p.add_argument("--yes", action="store_true", help="skip the confirmation prompt")
+        else:
+            p.set_defaults(yes=True)
+        p.set_defaults(fn=cmd_decide, cmd=name)
+
+    p = sub.add_parser("export-patch", help="write a kept patch as a diff plus a note (spec 2 §9.7)")
+    p.add_argument("session")
+    p.add_argument("candidate")
+    p.add_argument("--out", default="patches")
+    p.add_argument("--any", action="store_true", help="also export a patch that was not kept")
+    p.add_argument("--data-root", default="runs")
+    p.set_defaults(fn=cmd_export_patch)
+
+    p = sub.add_parser("source", help="source mirror of the trial venv (spec 2 §8)")
+    srcs = p.add_subparsers(dest="srccmd", required=True)
+    with_cfg(srcs.add_parser("sync", help="export, pull and verify vllm / vllm_ascend .py files")
+             ).set_defaults(fn=cmd_source)
+
     p = sub.add_parser("kb", help="knowledge base")
     kbs = p.add_subparsers(dest="kbcmd", required=True)
     q = kbs.add_parser("query")

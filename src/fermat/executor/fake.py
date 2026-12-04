@@ -37,6 +37,9 @@ class FakeExecutor:
         self.busy_external: set[int] = set()  # devices "taken by a colleague"
         self.submissions: list[str] = []  # every submitted name, in order (tests inspect this)
         self._mark = start_time
+        # spec 2 §17.2: effect of a patched arm, keyed by diff sha256: a throughput factor (1.06 = +6 %), or
+        # "overlay_not_loaded" (the server ran stock code). Unknown patches have no effect.
+        self.patch_effects: dict[str, float | str] = {}
 
     # ------------------------------------------------------------------ clock
 
@@ -193,8 +196,15 @@ class FakeExecutor:
                 ao.update(status=bad[0], failure_hint=failure.classify(bad[1]), log_excerpt=bad[1])
                 ao["startup_s"].append(60.0)
                 continue
+            effects = [self.patch_effects.get(p["sha256"], 1.0) for p in arm["server"].get("patches") or []]
+            if "overlay_not_loaded" in effects:
+                ao.update(status="overlay_not_loaded", failure_hint="overlay_not_loaded",
+                          log_excerpt="vllm_ascend: no process logged importing the overlay copy (fake)")
+                ao["startup_s"].append(surface.startup_seconds(cfg))
+                continue
+            patch_factor = math.prod(float(e) for e in effects)
             ao["startup_s"].append(surface.startup_seconds(cfg))
-            inst = rng.lognormvariate(0, self.cv)
+            inst = rng.lognormvariate(0, self.cv) * patch_factor
             for c in bp["concurrency"]:
                 for b in range(bp["benches_per_server"]):
                     noise = batch_factor * inst * rng.lognormvariate(0, self.cv / 2)

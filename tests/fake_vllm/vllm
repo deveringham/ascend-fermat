@@ -9,7 +9,11 @@ Env: FAKE_VLLM_STARTUP (s, default 0.3), FAKE_VLLM_CV (bench noise, default 0.01
      FAKE_VLLM_DATA (dir with proxy/heldout jsonl; default <cwd>/data/gsm8k; hellaswag items and
      logprob passages come from <cwd>/data/hellaswag and <cwd>/data/passages),
      FAKE_VLLM_NO_CHAT=1 (chat endpoint returns 400 like a base model),
-     FAKE_VLLM_FAIL_LOG=PATH (serve prints that captured log and exits 1).
+     FAKE_VLLM_FAIL_LOG=PATH (serve prints that captured log and exits 1),
+     FAKE_VLLM_IGNORE_OVERLAY=1 (import vllm_ascend with fermat overlay entries removed from sys.path).
+
+If a `vllm_ascend` package is importable (a fake venv copy, or a fermat overlay, spec 2 §9.3), serve imports it
+in this process and in a child "EngineCore" process, like the real server; its FAKE_SPEEDUP scales throughput.
 """
 
 import json
@@ -62,6 +66,17 @@ def tokenize(text):
     return toks, offs
 
 
+def import_vllm_ascend():
+    if os.environ.get("FAKE_VLLM_IGNORE_OVERLAY") == "1":
+        sys.path[:] = [p for p in sys.path if "/overlay/" not in p]
+    try:
+        import vllm_ascend
+    except ImportError:
+        return None
+    print(f"INFO fake vllm serve: vllm_ascend from {vllm_ascend.__file__}", flush=True)
+    return float(getattr(vllm_ascend, "FAKE_SPEEDUP", 1.0))
+
+
 def serve(argv):
     port = int(opt(argv, "--port", "8000"))
     name = opt(argv, "--served-model-name", "model")
@@ -71,6 +86,15 @@ def serve(argv):
         prof = json.loads(argv[i + 1])
         argv = argv[:i] + argv[i + 2:]
     cfg = surface.cfg_from_argv(argv[1:], dict(os.environ))
+    speedup = import_vllm_ascend()
+    if speedup is not None:
+        import subprocess
+        child = ("import sys, os\n"
+                 "if os.environ.get('FAKE_VLLM_IGNORE_OVERLAY') == '1':\n"
+                 "    sys.path[:] = [p for p in sys.path if '/overlay/' not in p]\n"
+                 "import vllm_ascend\n")
+        subprocess.run([sys.executable, "-c", child], check=False)  # the fake "EngineCore"
+        cfg["fake_patch_speedup"] = speedup
     print(f"INFO fake vllm serve: config {json.dumps(cfg)}", flush=True)
     bad = surface.failure(cfg)
     time.sleep(float(os.environ.get("FAKE_VLLM_STARTUP", "0.3")))
@@ -204,6 +228,9 @@ def bench(argv):
                               isl=int(opt(argv, "--random-input-len", "1024")),
                               osl=int(opt(argv, "--random-output-len", "128")),
                               noise=random.lognormvariate(0, cv))
+    sp = float(cfg.get("fake_patch_speedup") or 1.0)
+    for k in ("output_throughput", "total_token_throughput", "request_throughput"):
+        m[k] = m[k] * sp
     out = os.path.join(opt(argv, "--result-dir", "."), opt(argv, "--result-filename", "bench.json"))
     with open(out, "w") as f:
         json.dump(m, f)

@@ -1,7 +1,11 @@
 """Phase machine (spec §8). The coordinator measures; proposers propose.
 
 INIT → HARVEST → BASELINE → [PROFILE] → CYCLE* → FINALIZE → [SWEEP] → REPORT → DONE
-CYCLE = PLAN → REVIEW → GATE → SCREEN → CONFIRM → DECIDE → LEARN
+CYCLE = PLAN → [AUTHOR] → REVIEW → GATE → SCREEN → CONFIRM → DECIDE → LEARN
+
+Stage B (spec 2 §9.2): the planner may also request source patches; AUTHOR runs the specialist, REVIEW the
+critic, GATE the diff gate, and a gated patch waits in the approval queue. An approved patch is carried into the
+next cycle's SCREEN; LLM-written code never runs without the user's approval of its exact sha256.
 
 Every step persists its plan before acting, so a killed coordinator resumes
 where it stopped (`fermat resume`): pending trials are reconciled with anode,
@@ -28,6 +32,7 @@ from .proposers.llm import LLMBudgetExceeded, LLMProposer, LLMSession, analyst, 
 from .space import feasibility as feas
 from .space.allowlist import Allowlist, coerce_enum_types, gate, materialize
 from .state import CycleState, SessionState, SessionStore, effective_of, utcnow_iso
+from .approval import ApprovalQueue
 
 MAX_INFRA_RETRIES = 2  # resubmissions per trial (§9.4)
 NODE_UNUSABLE_AFTER = 3  # consecutive infra failures
@@ -44,7 +49,8 @@ class Coordinator:
     def __init__(self, cfg: Config, *, store: SessionStore, state: SessionState, executor, allowlist: Allowlist,
                  harvest: dict, proposer, llm_session: LLMSession | None = None, reference: str = "",
                  kb: KB | None = None, trial_python: str | None = None, model_name: str = "",
-                 crash_hook: Callable[[str], None] | None = None, log: Callable[[str], None] = print):
+                 crash_hook: Callable[[str], None] | None = None, log: Callable[[str], None] = print,
+                 code_root: Path | None = None):
         self.cfg, self.store, self.state, self.ex = cfg, store, state, executor
         self.allow, self.harvest, self.proposer = allowlist, harvest, proposer
         self.llm, self.reference, self.kb = llm_session, reference, kb
@@ -57,6 +63,9 @@ class Coordinator:
         mf = (harvest.get("models") or {}).get(cfg.model.path) or {}
         self.model_cfg = mf.get("config") or {}
         self.weights_bytes = int(mf.get("safetensors_bytes") or 0)
+        self.code_root = Path(code_root) if code_root else Path(".")
+        self._mirror = None
+        self._policy = None
 
     # ================================================================ plumbing
 
@@ -516,16 +525,33 @@ class Coordinator:
     def p_cycle(self) -> None:
         st = self.state
         if st.cycle_state is None:
-            self.check_stop(before_plan=True)
+            carry_only = False
+            carried = self.sync_approvals() if self.patches_on else []
+            if st.approval_wait_started is not None and (carried or not self.pending_approvals()):
+                st.approval_wait_started = None  # a wait interrupted by a restart ended while nothing ran
+                self.save()
+            try:
+                self.check_stop(before_plan=True)
+            except StopSession as s:
+                if not (self.patches_on and s.reason in ("max_cycles", "plateau", "proposer_exhausted")):
+                    raise
+                if not carried and self.pending_approvals():
+                    self.check_stop()  # hard limits still apply while waiting
+                    carried = self.wait_for_approvals()
+                if not carried:
+                    raise
+                carry_only = True  # screen what the user approved, then stop as planned
+                self.log(f"{s.reason}: one more cycle only to screen approved patches {carried}")
             if self.cfg.profile.enabled and self.cfg.profile.after_keep and st.incumbent:
                 self.run_profile()  # re-profile a new incumbent (spec 2 §6.3); no-op if already profiled
             st.cycle += 1
-            st.cycle_state = CycleState(cycle=st.cycle)
+            st.cycle_state = CycleState(cycle=st.cycle, carried=carried, carry_only=carry_only,
+                                        step="GATE" if carry_only else "PLAN")
             self.save()
             self.event("cycle_start", cycle=st.cycle)
             self.log(f"cycle {st.cycle}")
         cs = st.cycle_state
-        steps = {"PLAN": self.c_plan, "REVIEW": self.c_review, "GATE": self.c_gate, "SCREEN": self.c_screen,
+        steps = {"PLAN": self.c_plan, "AUTHOR": self.c_author, "REVIEW": self.c_review, "GATE": self.c_gate, "SCREEN": self.c_screen,
                  "CONFIRM": self.c_confirm, "DECIDE": self.c_decide, "LEARN": self.c_learn}
         while st.cycle_state is not None:
             steps[cs.step]()
@@ -555,7 +581,9 @@ class Coordinator:
             budget_remaining=self.budget_remaining(), feasibility=self.feasibility(inc).estimates,
             kb_hits=kb_hits, lessons=list(st.lessons), vetoes=vetoes or [], profile_summary=st.profile_summary,
             is_feasible=lambda e: (lambda f: (f.feasible, f.reasons))(self.feasibility(e)),
-            policy=self.cfg.accuracy.policy, screen_band=self.screen_band())
+            policy=self.cfg.accuracy.policy, screen_band=self.screen_band(),
+            patch_requests_k=self.cfg.patch.requests_per_cycle if self.patches_on else 0,
+            patch_state=self.patch_state() if self.patches_on else [])
 
     def screen_band(self) -> float | None:
         """The A/A screen noise band (spec 2 §5.4) from `fermat aa`, written next to the session directories."""
@@ -572,6 +600,207 @@ class Coordinator:
         w = self.cfg.workload
         return feas.check(eff, model_cfg=self.model_cfg, weights_bytes=self.weights_bytes, isl=w.isl, osl=w.osl,
                           concurrency=w.concurrency, default_tp=w.tp, n_npus=len(self.cfg.node.npu_list))
+
+    # ================================================================ stage B: source patches (spec 2 §9)
+
+    @property
+    def patches_on(self) -> bool:
+        return self.cfg.patch.enabled and isinstance(self.proposer, LLMProposer) and self.llm is not None
+
+    def approvals(self) -> ApprovalQueue:
+        return ApprovalQueue(self.store.root)
+
+    def mirror(self):
+        from .source import find_mirror
+
+        if self._mirror is None:
+            self._mirror = find_mirror(self.store.root.parent / "source", self.versions())
+        return self._mirror
+
+    def patch_policy(self):
+        from .space.patches import PatchPolicy
+
+        if self._policy is None:
+            p = Path(self.cfg.patch.policy)
+            self._policy = PatchPolicy.load(p if p.is_absolute() else self.code_root / p)
+        return self._policy
+
+    def patch_state(self) -> list[str]:
+        """What the planner sees about patch candidates (spec 2 §10.4)."""
+        out = []
+        q = self.approvals()
+        for r in self.store.candidates():
+            if r.change.kind != "patch":
+                continue
+            line = f"{r.change.id} ({r.change.title}): {r.stage}"
+            if r.stage == "declined_specialist":
+                line += f"; specialist: {(r.specialist or {}).get('rationale', '')[:300]}"
+            if r.stage == "rejected_gate":
+                line += f"; gate: {'; '.join(r.gate_reasons)[:300]}"
+            item = q.get(r.approval) if r.approval else None
+            if item and item.decision and item.decision.note:
+                line += f"; user's note: {item.decision.note[:300]}"
+            if r.decision:
+                line += f"; decision {r.decision} ({r.decision_reason})"
+            out.append(line)
+        return out
+
+    def sync_approvals(self) -> list[str]:
+        """Apply the user's decisions to awaiting candidates; return the ids newly approved (spec 2 §16)."""
+        q, approved = self.approvals(), []
+        for r in self.store.candidates():
+            if r.stage != "awaiting_approval":
+                continue
+            status = q.status(r.change.id, r.change.patches)
+            if status == "approved":
+                approved.append(r.change.id)
+            elif status == "declined":
+                r.stage = "declined_user"
+                item = q.get(r.approval) if r.approval else None
+                r.decision_reason = "declined by the user" + (f": {item.decision.note}" if item and item.decision
+                                                              and item.decision.note else "")
+                self.store.save_candidate(r)
+                self.event("patch_declined_by_user", cid=r.change.id)
+        return approved
+
+    def pending_approvals(self) -> list[str]:
+        return [r.change.id for r in self.store.candidates() if r.stage == "awaiting_approval"]
+
+    def wait_for_approvals(self) -> list[str]:
+        """Nothing left to do but pending approvals: poll until one is decided or the wait expires (spec 2 §16).
+        Returns newly approved candidate ids ([] when the wait ended without an approval)."""
+        st, P = self.state, self.cfg.patch
+        if st.approval_wait_started is None:
+            st.approval_wait_started = self.ex.now()
+            self.save()
+            self.log(f"waiting up to {P.approval_wait_hours} h for approvals: {self.pending_approvals()} "
+                     f"(fermat approvals {st.session_id})")
+            self.event("approval_wait", pending=self.pending_approvals())
+        while True:
+            approved = self.sync_approvals()
+            if approved or not self.pending_approvals():
+                st.approval_wait_started = None
+                self.save()
+                return approved
+            if self.store.stop_marker():
+                raise StopSession("user", finalize=False)
+            if self.ex.now() - st.approval_wait_started >= P.approval_wait_hours * 3600:
+                self.event("approval_wait_expired", pending=self.pending_approvals())
+                st.approval_wait_started = None
+                self.save()
+                return []
+            self.ex.sleep(P.poll_seconds)
+
+    def c_author(self) -> None:
+        """AUTHOR (spec 2 §9.2): the specialist turns each patch request into a diff or declines."""
+        from .llm import specialist as S
+        from .llm.roles import prompt
+        from .proposers.llm import digest_for
+
+        st, cs = self.state, self.state.cycle_state
+        todo = [cid for cid in cs.candidates if self.store.load_candidate(cid).stage == "requested"]
+        mirror = self.mirror()
+        inc = effective_of(self.store, st.incumbent)
+        for cid in todo:
+            r = self.store.load_candidate(cid)
+            if mirror is None:
+                r.stage = "declined_specialist"
+                r.specialist = {"rationale": "no verified source mirror for the installed versions "
+                                             "(run `fermat source sync`)"}
+                self.store.save_candidate(r)
+                continue
+            self.check_stop()
+            req = S.PatchRequest.model_validate(r.patch_request)
+            declined = [x for x in self.patch_state() if "user's note" in x]
+            user = S.user_message(request=req, chain=list(inc.patches), versions=self.versions(),
+                                  policy_text=self.patch_policy().describe(),
+                                  digest_excerpt=digest_for(self.context(), self.proposer.dctx)[:20000],
+                                  declined_notes=declined)
+            from fermat_node.profile import render as render_profile
+
+            tools = S.mirror_tools(mirror, render_profile(st.profile_summary, n=40) if st.profile_summary else None)
+            n = st.next_llm_call
+            try:
+                out, _rec = self.llm.tool_loop("specialist", prompt("specialist"), user, tools, S.SpecialistOutput,
+                                               loop_cfg=self.cfg.specialist)
+            except LLMBudgetExceeded:
+                raise
+            except Exception as e:  # a failed loop declines this request; it never blocks the session
+                r.stage = "declined_specialist"
+                r.specialist = {"rationale": f"specialist failed: {e}"[:1500], "llm_call": n}
+                self.store.save_candidate(r)
+                self.event("specialist_failed", cid=cid, error=str(e))
+                continue
+            info = out.model_dump(exclude={"diff"})
+            info["llm_call"] = n
+            patch, why = S.to_patch(out, req.target.repo, self.versions())
+            if patch is None:
+                r.stage = "declined_specialist"
+                info["rationale"] = why if out.status == "diff" else out.rationale
+                r.specialist = info
+            else:
+                r.specialist = info
+                r.change = r.change.model_copy(update={"patches": [patch]})
+                r.stage = "proposed"
+            self.store.save_candidate(r)
+            self.event("authored", cid=cid, status=r.stage, sha256=patch.sha256 if patch else None)
+        self.next_step("REVIEW")
+
+    def gate_patch_candidate(self, r: CandidateRecord, inc: EffectiveConfig) -> list[str]:
+        """The diff gate against the mirror plus the incumbent chain (spec 2 §9.4, §15). Seals the patches with
+        their pre-images on success."""
+        from .space.patches import gate_patch
+
+        mirror = self.mirror()
+        if mirror is None:
+            return ["no verified source mirror for the installed versions (run `fermat source sync`)"]
+        reasons, sealed = [], []
+        chain = list(inc.patches)
+        for p in r.change.patches:
+            g = gate_patch(p, chain, mirror, self.patch_policy())
+            reasons += g.reasons
+            if g.ok:
+                p = p.sealed().model_copy(update={"preimages": g.preimages})
+                sealed.append(p)
+                chain.append(p)
+            r.gate_detail = {"stats": g.stats, "files": sorted(g.files)}
+        if not reasons:
+            r.change = r.change.model_copy(update={"patches": sealed})
+        return reasons
+
+    def queue_for_approval(self, r: CandidateRecord) -> None:
+        item = self.approvals().add(session=self.state.session_id, candidate=r.change.id, patches=r.change.patches,
+                                    title=r.change.title, hypothesis=r.change.hypothesis,
+                                    rationale=(r.specialist or {}).get("rationale", ""),
+                                    request=r.patch_request or {},
+                                    gate={"reasons": [], "stats": (r.gate_detail or {}).get("stats", {})},
+                                    critic=r.critic or {})
+        r.approval, r.stage = item.id, "awaiting_approval"
+        self.event("approval_queued", cid=r.change.id, approval=item.id)
+        self.log(f"patch candidate {r.change.id} awaits approval: fermat approvals {self.state.session_id}")
+
+    def regate_carried(self, cid: str, inc: EffectiveConfig, seen: dict) -> list[str]:
+        """An approved patch from an earlier cycle, re-based on the current incumbent. The approved diffs must still
+        apply unchanged; otherwise it is rejected (a new request is needed)."""
+        r = self.store.load_candidate(cid)
+        approved = [p.sha256 for p in r.change.patches]
+        reasons = self.gate_patch_candidate(r, inc)
+        if not reasons and [p.sha256 for p in r.change.patches] != approved:
+            reasons.append("internal: the gated diff differs from the approved one")
+        eff = materialize(inc, r.change.delta())
+        if not reasons:
+            dig = eff.digest()
+            if dig in seen:
+                reasons.append(f"duplicate of {seen[dig]} (same effective configuration)")
+            seen[dig] = cid
+        r.change = r.change.model_copy(update={"parent": self.state.incumbent})
+        r.effective = eff
+        if reasons:
+            r.stage, r.gate_reasons = "rejected_gate", ["after approval: " + x for x in reasons]
+        else:
+            r.stage, r.cycle = "gated", self.state.cycle
+        self.store.save_candidate(r)
+        return reasons
 
     def c_plan(self) -> None:
         st, cs = self.state, self.state.cycle_state
@@ -599,8 +828,19 @@ class Coordinator:
                            proposer=p.proposer or self.proposer.name, **p.delta.model_dump())
             self.store.save_candidate(CandidateRecord(change=ch, cycle=st.cycle))
             new_ids.append(cid)
+        patch_ids = []
+        if self.patches_on and not cs.replanned:
+            for req in getattr(self.proposer, "last_patch_requests", [])[: self.cfg.patch.requests_per_cycle]:
+                cid = self.new_cid()
+                ch = ChangeSet(id=cid, kind="patch", parent=st.incumbent, title=req.title[:80],
+                               hypothesis=req.hypothesis[:600], predicted_gain_pct=req.predicted_gain_pct,
+                               risk=req.risk, proposer="llm:planner")
+                self.store.save_candidate(CandidateRecord(change=ch, cycle=st.cycle, stage="requested",
+                                                          patch_request=req.model_dump()))
+                patch_ids.append(cid)
+        new_ids += patch_ids
         cs.candidates += new_ids
-        self.event("planned", cycle=st.cycle, candidates=new_ids,
+        self.event("planned", cycle=st.cycle, candidates=new_ids, patch_requests=patch_ids,
                    analysis=getattr(self.proposer, "last_analysis", None))
         if not new_ids:
             if cs.replanned:  # the re-plan after an all-veto produced nothing usable
@@ -611,14 +851,15 @@ class Coordinator:
             st.cycles_without_keep += 1
             self.save()
             raise StopSession("proposer_exhausted")
-        self.next_step("REVIEW")
+        self.next_step("AUTHOR" if patch_ids else "REVIEW")
 
     def c_review(self) -> None:
         st, cs = self.state, self.state.cycle_state
-        reviewed = {cid for cid in cs.candidates if self.store.load_candidate(cid).critic is not None}
-        todo = [cid for cid in cs.candidates if cid not in reviewed]
+        live = [cid for cid in cs.candidates if self.store.load_candidate(cid).stage in ("proposed", "vetoed")]
+        reviewed = {cid for cid in live if self.store.load_candidate(cid).critic is not None}
+        todo = [cid for cid in live if cid not in reviewed]
         if not (isinstance(self.proposer, LLMProposer) and self.cfg.llm.critic) or not todo:
-            cs.approved = [cid for cid in cs.candidates
+            cs.approved = [cid for cid in live
                            if (self.store.load_candidate(cid).critic or {}).get("verdict", "approve") == "approve"]
             self.next_step("GATE")
             return
@@ -626,8 +867,13 @@ class Coordinator:
         props = []
         for cid in todo:
             r = self.store.load_candidate(cid)
+            note = ""
+            if r.change.kind == "patch":
+                note = (f"planner's patch request: {json.dumps(r.patch_request)}\n"
+                        f"specialist's answer: {json.dumps(r.specialist)}")
             props.append((cid, Proposal(delta=r.change.delta(), title=r.change.title, hypothesis=r.change.hypothesis,
-                                        predicted_gain_pct=r.change.predicted_gain_pct, risk=r.change.risk)))
+                                        predicted_gain_pct=r.change.predicted_gain_pct, risk=r.change.risk,
+                                        note=note)))
         verdicts = self.proposer.review(ctx, props)
         approved = []
         for cid in todo:
@@ -654,13 +900,23 @@ class Coordinator:
         for r in self.store.candidates():
             if r.effective is not None and r.change.id not in cs.approved:
                 seen.setdefault(r.effective.digest(), r.change.id)
-        rejections, gated = [], []
+        rejections, gated, queued = [], [], []
+        for cid in cs.carried:  # approved patches from earlier cycles go first (spec 2 §9.2)
+            if self.store.load_candidate(cid).stage != "awaiting_approval":
+                continue
+            why = self.regate_carried(cid, inc, seen)
+            if why:
+                rejections += [f"{cid}: {x}" for x in why]
+            else:
+                gated.append(cid)
         for cid in cs.approved:
             r = self.store.load_candidate(cid)
+            patch_reasons = self.gate_patch_candidate(r, inc) if r.change.kind == "patch" else []
             eff = materialize(inc, r.change.delta())
             reasons, lossy = gate(eff, self.allow, policy=self.cfg.accuracy.policy,
                                   min_model_len=self.cfg.workload.isl + self.cfg.workload.osl)
             r.change = r.change.model_copy(update={"lossy": lossy})
+            reasons = patch_reasons + reasons
             if r.change.delta().is_empty():
                 reasons.append("empty change")
             dig = eff.digest()
@@ -674,6 +930,10 @@ class Coordinator:
             if reasons:
                 r.stage, r.gate_reasons = "rejected_gate", reasons
                 rejections += [f"{cid} ({r.change.title}): {x}" for x in reasons]
+            elif r.change.kind == "patch" and self.cfg.patch.require_approval:
+                seen[dig] = cid
+                self.queue_for_approval(r)
+                queued.append(cid)
             else:
                 r.stage = "gated"
                 seen[dig] = cid
@@ -681,7 +941,7 @@ class Coordinator:
             self.store.save_candidate(r)
         st.last_gate_rejections = rejections + [x for x in st.last_gate_rejections if x.startswith("malformed")]
         cs.gated = gated
-        self.event("gated", cycle=st.cycle, gated=gated, rejected=len(rejections))
+        self.event("gated", cycle=st.cycle, gated=gated, rejected=len(rejections), awaiting_approval=queued)
         self.next_step("SCREEN" if gated else "LEARN")
 
     def c_screen(self) -> None:

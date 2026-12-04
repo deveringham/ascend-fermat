@@ -50,3 +50,37 @@ def test_live_planner_and_critic(setup):
     c = prov.generate_structured(role="critic", system=prompt("critic") + "\n\n" + ref, user=user,
                                  schema=CriticOutput, max_output_tokens=16000, effort=cfg.llm.effort.critic)
     assert {v.index for v in c.parsed.verdicts} <= set(range(len(r.parsed.candidates)))
+
+
+def test_live_specialist_tool_loop(setup):
+    """spec 2 §17.4: one specialist loop over the real mirror (runs/source/0.23.0-0.23.0), small budget.
+    The diff, if any, must pass the gate; a decline with a reason is also acceptable."""
+    from fermat.llm import specialist as S
+    from fermat.llm.tools import run_tool_loop
+    from fermat.source import find_mirror
+    from fermat.space.patches import PatchPolicy, gate_patch
+
+    cfg, allow, prov, text = setup
+    mirror = find_mirror(ROOT / "runs" / "source", {"vllm": "0.23.0", "vllm_ascend": "0.23.0"})
+    if mirror is None:
+        pytest.skip("no source mirror (fermat source sync)")
+    policy = PatchPolicy.load(ROOT / "space" / "patch_policy.toml")
+    req = S.PatchRequest(title="avoid a redundant copy in the MoE path",
+                         hypothesis="Look for a tensor copy or contiguous() on the Ascend fused-MoE forward path "
+                                    "that is not needed for correctness, and remove it losslessly.",
+                         target=S.PatchTarget(repo="vllm_ascend", paths_hint=["vllm_ascend/ops/fused_moe/"],
+                                              symbols_hint=["forward"]), risk="low", predicted_gain_pct=1.0)
+    user = S.user_message(request=req, chain=[], versions=mirror.versions, policy_text=policy.describe(),
+                          digest_excerpt=text[:8000], declined_notes=[])
+    res = run_tool_loop(prov, role="specialist", system=prompt("specialist"), user=user,
+                        tools=S.mirror_tools(mirror, None), final_schema=S.SpecialistOutput, max_tool_calls=15,
+                        max_output_tokens=32000, effort="medium")
+    assert res.calls, "the specialist should read the code before answering"
+    out = res.parsed
+    if out.status == "decline":
+        assert out.rationale.strip()
+        return
+    patch, why = S.to_patch(out, "vllm_ascend", mirror.versions)
+    assert patch is not None, why
+    g = gate_patch(patch, [], mirror, policy)
+    assert g.ok, g.reasons

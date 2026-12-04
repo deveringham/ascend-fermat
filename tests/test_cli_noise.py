@@ -136,3 +136,54 @@ def test_aa_reruns_a_disturbed_batch(tmp_path, monkeypatch):
     ex.submit = submit
     assert cli.cmd_aa(Namespace(config="f.toml", batches=1, yes=True)) == 0
     assert len(ex.names) == 4  # the batch ran twice
+
+
+class ProfileExecutor:
+    """One profile job whose result carries a summary computed from the vendored OLMoE capture."""
+
+    def __init__(self, root, summary):
+        self.root, self.summary, self.names = root, summary, []
+
+    def submit(self, req):
+        self.names.append(req.name)
+
+    def fetch(self, h, rel):
+        d = self.root / rel
+        d.mkdir(parents=True, exist_ok=True)
+        arm = {"arm": "stock", "status": "ok", "startup_s": [90.0], "failure_hint": None, "log_excerpt": None,
+               "accuracy": None}
+        doc = {"trial_id": "t0001", "status": "ok", "arms": [arm], "attempt": 0, "benches": [_bench(0, 900.0)],
+               "profile_summary": self.summary}
+        (d / "result.json").write_text(json.dumps(doc))
+        return d
+
+
+def test_profile_command_writes_the_summary(tmp_path, monkeypatch, capsys):
+    from test_units import _profile_tree
+
+    from fermat.models import ConfigDelta, EffectiveConfig
+    from fermat_node.profile import summarize
+
+    summary = summarize(str(_profile_tree(tmp_path / "raw")))
+    cfg = make_cfg()
+    monkeypatch.setattr(cli, "load_cfg", lambda path, check_env=True: (cfg, ""))
+    monkeypatch.setattr(cli, "roots", lambda c: (tmp_path, tmp_path))
+    monkeypatch.setattr(cli, "wait_job", lambda ex, name, poll: SimpleNamespace(state="done", exit=0))
+    monkeypatch.setattr(cli, "_manual_change", lambda c, ch: (ConfigDelta(), EffectiveConfig()))
+    (tmp_path / cfg.session.data_root).mkdir()
+    ex = ProfileExecutor(tmp_path, summary)
+    monkeypatch.setattr(cli, "executor_for", lambda c: ex)
+    assert cli.cmd_profile(Namespace(config="f.toml", change="{}", yes=True)) == 0
+    doc = json.loads((tmp_path / cfg.session.data_root / f"{cfg.session.name}-profile.json").read_text())
+    assert doc["config"] == "stock" and doc["summary"]["top_ops"][0]["op_type"] == "GroupedMatmul"
+    assert doc["raw"].startswith("raw/") and len(ex.names) == 1
+    assert "GroupedMatmul" in capsys.readouterr().out
+
+
+def test_setup_venv_never_targets_the_reference(monkeypatch):
+    cfg = make_cfg(node={"trial_venv": "~/moe-reliability-ascend/.venv"})
+    monkeypatch.setattr(cli, "load_cfg", lambda path, check_env=True: (cfg, ""))
+    monkeypatch.setattr(cli, "executor_for", lambda c: pytest.fail("must not submit"))
+    with pytest.raises(SystemExit, match="is the reference venv"):
+        cli.cmd_setup_venv(Namespace(config="f.toml", reference="~/moe-reliability-ascend/.venv/", target=None,
+                                     find_links=None, yes=True))

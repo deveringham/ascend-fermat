@@ -274,3 +274,67 @@ def test_driver_classifies_root_cause_far_above_the_tail(tmp_path):
     assert r["status"] == "infra_failed" and r["infra_reason"] == "env_broken during start-up"
     assert a["status"] == "server_failed" and a["failure_hint"] == "env_broken"
     assert a["log_excerpt"].startswith("[fermat: env_broken decided by] ") and "libatb.so" in a["log_excerpt"]
+
+
+# ------------------------------------------------------------------ overlay (spec 2 §9.3)
+
+
+def _fake_venv(tmp_path: Path) -> Path:
+    site = tmp_path / "site"
+    (site / "vllm_ascend" / "ops").mkdir(parents=True)
+    (site / "vllm_ascend" / "__init__.py").write_text("from .ops.speed import FAKE_SPEEDUP\n")
+    (site / "vllm_ascend" / "ops" / "__init__.py").write_text("")
+    (site / "vllm_ascend" / "ops" / "speed.py").write_text("FAKE_SPEEDUP = 1.0\n")
+    return site
+
+
+def _speed_patch(new="1.25", old="1.0"):
+    import hashlib
+
+    from fermat.models import Patch
+    diff = f"--- a/ops/speed.py\n+++ b/ops/speed.py\n@@ -1 +1 @@\n-FAKE_SPEEDUP = {old}\n+FAKE_SPEEDUP = {new}\n"
+    pre = {"ops/speed.py": hashlib.sha256(f"FAKE_SPEEDUP = {old}\n".encode()).hexdigest()}
+    return Patch(repo="vllm_ascend", base_version="0.23.0", diff=diff, preimages=pre).sealed()
+
+
+def test_driver_screen_with_patch_runs_on_the_overlay(tmp_path):
+    site = _fake_venv(tmp_path)
+    before = (site / "vllm_ascend" / "ops" / "speed.py").read_text()
+    cfg = make_cfg(workload={"screen_num_prompts": 8, "warmup_prompts": 1})
+    eff = materialize(ConfigDelta(patches=[_speed_patch()]))
+    spec = T.confirm_spec(cfg, "s", "t0001", "stock", EffectiveConfig(), "c0001", eff)
+    spec.bench_plan.num_prompts = 8
+    r = _run_driver(tmp_path, spec, {"PYTHONPATH": f"{ROOT / 'src'}:{site}", "ANODE_JOB_DIR": str(tmp_path / "job")})
+    assert r["status"] == "ok", r["arms"]
+    cand = r["arms"][1]
+    assert cand["overlay"]["evidence"]["problems"] == []
+    marks = cand["overlay"]["evidence"]["markers"]["vllm_ascend"]
+    assert len({m["pid"] for m in marks}) >= 2 and all(m["overlay"] for m in marks)  # server + "EngineCore"
+    assert r["arms"][0].get("overlay") is None  # the stock arm runs the venv
+    tput = {a: [b["output_throughput"] for b in r["benches"] if b["arm"] == a] for a in ("stock", "c0001")}
+    assert min(tput["c0001"]) > 1.15 * max(tput["stock"])
+    assert (site / "vllm_ascend" / "ops" / "speed.py").read_text() == before
+    assert (tmp_path / "job" / "overlay" / "c0001" / "vllm_ascend" / "ops" / "speed.py").read_text() == \
+        "FAKE_SPEEDUP = 1.25\n"
+
+
+def test_driver_overlay_not_loaded_fails_the_arm(tmp_path):
+    from fermat.models import TrialResult
+    site = _fake_venv(tmp_path)
+    cfg = make_cfg(workload={"screen_num_prompts": 8, "warmup_prompts": 1})
+    spec = T.screen_spec(cfg, "s", "t0002", "c0002", materialize(ConfigDelta(patches=[_speed_patch()])))
+    r = _run_driver(tmp_path, spec, {"PYTHONPATH": f"{ROOT / 'src'}:{site}", "FAKE_VLLM_IGNORE_OVERLAY": "1",
+                                     "ANODE_JOB_DIR": str(tmp_path / "job")})
+    res = TrialResult.model_validate(r)
+    a = res.arm("c0002")
+    assert res.status == "partial" and a.status == "overlay_not_loaded" and not res.benches
+    assert "no process logged importing the overlay copy" in a.failure_hint
+
+
+def test_driver_preimage_mismatch_is_infra(tmp_path):
+    site = _fake_venv(tmp_path)
+    (site / "vllm_ascend" / "ops" / "speed.py").write_text("FAKE_SPEEDUP = 1.0  # edited venv\n")
+    cfg = make_cfg(workload={"screen_num_prompts": 8, "warmup_prompts": 1})
+    spec = T.screen_spec(cfg, "s", "t0003", "c0003", materialize(ConfigDelta(patches=[_speed_patch()])))
+    r = _run_driver(tmp_path, spec, {"PYTHONPATH": f"{ROOT / 'src'}:{site}", "ANODE_JOB_DIR": str(tmp_path / "job")})
+    assert r["status"] == "infra_failed" and "differs from the coordinator's mirror" in r["infra_reason"]

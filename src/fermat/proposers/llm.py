@@ -13,7 +13,7 @@ from pathlib import Path
 
 from ..llm import digest as digest_mod
 from ..llm.provider import LLMError, LLMRefusal
-from ..llm.roles import AnalystOutput, CriticOutput, PlannerOutput, prompt, to_proposal
+from ..llm.roles import AnalystOutput, CriticOutput, PlannerOutput, PlannerOutputWithPatches, prompt, to_proposal
 from ..models import CandidateRecord
 from .base import Proposal, ProposalContext
 
@@ -75,6 +75,76 @@ class LLMSession:
                          tokens_in=u.input_tokens, tokens_out=u.output_tokens)
         return res.parsed
 
+    def tool_loop(self, role: str, system: str, user: str, tools, schema, *, loop_cfg):
+        """A specialist tool loop (spec 2 §10.1) as one numbered call. Every step is appended to
+        llm/NNNN-<role>.steps.jsonl while it runs; the finished record goes to llm/NNNN-<role>.json and is reused
+        on resume. An unfinished loop is restarted from the start (its partial steps file is moved aside)."""
+        from ..llm.tools import BudgetExhausted, run_tool_loop
+
+        st = self.state
+        n = st.next_llm_call
+        rec = self.store.load_llm(n, role)
+        if rec and rec.get("response_json") is not None and rec.get("digest_sha256") == digest_mod.sha256(user):
+            st.next_llm_call = n + 1
+            self.save_state()
+            return schema.model_validate(json.loads(rec["response_json"])), rec
+        if st.budgets.llm_usd >= self.cfg.budget.llm_usd and self.provider.name != "fake":
+            raise LLMBudgetExceeded(f"llm_usd budget {self.cfg.budget.llm_usd} exhausted")
+        if hasattr(self.provider, "call_number"):
+            self.provider.call_number = n
+        steps = self.store.root / "llm" / f"{n:04d}-{role}.steps.jsonl"
+        steps.parent.mkdir(parents=True, exist_ok=True)
+        if steps.exists():
+            steps.rename(steps.with_suffix(f".restarted-{int(steps.stat().st_mtime)}.jsonl"))
+        spent = {"usd": 0.0}
+
+        def log(event: dict) -> None:
+            if event.get("event") == "step":
+                spent["usd"] += event.get("cost_usd") or 0.0
+            with steps.open("a") as f:
+                f.write(json.dumps(event, default=str) + "\n")
+
+        def budget_ok() -> bool:
+            return self.provider.name == "fake" or st.budgets.llm_usd + spent["usd"] < self.cfg.budget.llm_usd
+
+        effort = getattr(self.cfg.llm.effort, role, None) if self.cfg.llm.provider == "anthropic" else None
+        self.store.event("llm_call_start", n=n, role=role, digest_sha256=digest_mod.sha256(user), tool_loop=True)
+        base = {"n": n, "role": role, "provider": self.provider.name, "model_requested": self.provider.model,
+                "digest_sha256": digest_mod.sha256(user), "system": system, "user": user,
+                "tools": [t.name for t in tools], "steps_file": steps.name}
+        try:
+            res = run_tool_loop(self.provider, role=role, system=system, user=user, tools=tools, final_schema=schema,
+                                max_tool_calls=loop_cfg.max_tool_calls, max_tokens_total=loop_cfg.max_tokens_total,
+                                max_tool_result_chars=loop_cfg.max_tool_result_chars,
+                                max_output_tokens=loop_cfg.max_output_tokens, effort=effort, budget_ok=budget_ok,
+                                log=log)
+        except (LLMError, LLMRefusal) as e:
+            st.budgets.llm_usd += spent["usd"]  # what the partial loop cost
+            self.store.save_llm(n, role, dict(base, error=str(e), cost_usd=spent["usd"]))
+            st.next_llm_call = n + 1
+            self.save_state()
+            self.store.event("llm_call_failed", n=n, role=role, error=str(e))
+            if isinstance(e, BudgetExhausted):
+                raise LLMBudgetExceeded(str(e)) from e
+            raise
+        u, b = res.usage, st.budgets
+        b.llm_usd += res.cost_usd
+        b.llm_input_tokens += u.input_tokens
+        b.llm_output_tokens += u.output_tokens
+        b.llm_cache_read_tokens += u.cache_read_tokens
+        b.llm_cache_write_tokens += u.cache_write_tokens
+        b.llm_calls += res.steps
+        rec = dict(base, model_answered=res.model, response_json=res.parsed.model_dump_json(), raw_text=res.raw_text,
+                   tool_calls=res.calls, steps=res.steps, usage=vars(u), cost_usd=res.cost_usd,
+                   latency_s=res.latency_s, notes=res.notes)
+        self.store.save_llm(n, role, rec)
+        st.next_llm_call = n + 1
+        self.save_state()
+        self.store.event("llm_call", n=n, role=role, model=res.model, cost_usd=round(res.cost_usd, 4),
+                         tokens_in=u.input_tokens, tokens_out=u.output_tokens, steps=res.steps,
+                         tool_calls=len(res.calls))
+        return res.parsed, rec
+
 
 def _scrub(req: dict) -> dict:
     """Request as logged: drop the (large, already stored) system/user text; never contains the key."""
@@ -120,15 +190,23 @@ class LLMProposer:
         self.last_analysis: str | None = None
         self.last_stop_suggestion: str | None = None
         self.rejected_at_parse: list[str] = []
+        self.last_patch_requests: list = []
 
     def propose(self, ctx: ProposalContext, k: int) -> list[Proposal]:
         user = digest_for(ctx, self.dctx)
         if ctx.vetoes:
             user += "\n## The critic vetoed all of your previous candidates\n" + "\n".join(f"- {v}" for v in ctx.vetoes)
+        system, schema = prompt("planner"), PlannerOutput
+        if ctx.patch_requests_k > 0:
+            system += "\n\n" + prompt("planner_patches").replace("PATCH_K", str(ctx.patch_requests_k))
+            schema = PlannerOutputWithPatches
+            user += "\n## Source patches so far\n" + ("\n".join(f"- {x}" for x in ctx.patch_state) or "none") + "\n"
         user += f"\n## Task\nPropose up to {k} candidates. PROPOSE_K={k}\n"
-        out: PlannerOutput = self.session.call("planner", prompt("planner") + "\n\n" + self.reference, user,
-                                               PlannerOutput, max_tokens=32000)
+        if ctx.patch_requests_k > 0:
+            user += f"You may also return up to {ctx.patch_requests_k} patch requests. PATCH_K={ctx.patch_requests_k}\n"
+        out = self.session.call("planner", system + "\n\n" + self.reference, user, schema, max_tokens=32000)
         self.last_analysis, self.last_stop_suggestion = out.analysis, out.stop_suggestion
+        self.last_patch_requests = list(getattr(out, "patch_requests", []))[: ctx.patch_requests_k]
         props: list[Proposal] = []
         self.rejected_at_parse = []
         for pc in out.candidates[:k]:
@@ -144,7 +222,11 @@ class LLMProposer:
         user = digest_for(ctx, self.dctx) + "\n## Candidates to review\n"
         for i, (cid, p) in enumerate(proposals):
             user += (f"\n### candidate {i} ({cid})\ntitle: {p.title}\nhypothesis: {p.hypothesis}\n"
-                     f"delta: {p.delta.model_dump_json()}\npredicted gain: {p.predicted_gain_pct}\n")
+                     f"delta: {p.delta.model_dump_json(exclude={'patches'})}\npredicted gain: {p.predicted_gain_pct}\n")
+            for pt in p.delta.patches:  # spec 2 §10.4: the critic reviews diffs
+                user += f"source patch of {pt.repo} {pt.base_version}:\n```diff\n{pt.diff}```\n"
+            if p.note:
+                user += p.note + "\n"
         out: CriticOutput = self.session.call("critic", prompt("critic") + "\n\n" + self.reference, user,
                                               CriticOutput, max_tokens=16000)
         res: dict[str, dict] = {}

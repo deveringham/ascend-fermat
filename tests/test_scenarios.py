@@ -304,3 +304,199 @@ def test_profile_phase_feeds_digest_and_reprofiles_after_keep(workdir, harvest):
     assert all(t.spec.kind != "profile" for t in c.store.trials() if t.spec.trial_id == st.stock_trial)
     assert "## Profile summary" in (c.store.root / "report.md").read_text()
     assert json.loads((c.store.root / "report.json").read_text())["profile"]["summary"] == st.profile_summary
+
+
+# ---------------------------------------------------------------- stage B: source patches (spec 2 §17.2)
+
+MOE_SRC = "def fused_moe(x, w):\n    y = x.clone()\n    return y @ w\n"
+PATCH_DIFF = ("--- a/ops/fused_moe.py\n+++ b/ops/fused_moe.py\n@@ -1,3 +1,3 @@\n def fused_moe(x, w):\n"
+              "-    y = x.clone()\n+    y = x\n     return y @ w\n")
+
+
+def _mirror(workdir):
+    root = workdir / "runs" / "source" / "0.23.0-0.23.0"
+    (root / "vllm_ascend" / "ops").mkdir(parents=True)
+    (root / "vllm_ascend" / "ops" / "fused_moe.py").write_text(MOE_SRC)
+    (root / "vllm" / "model_executor").mkdir(parents=True)
+    (root / "vllm" / "model_executor" / "__init__.py").write_text("")
+    (root / "mirror.json").write_text(json.dumps({"versions": {"vllm": "0.23.0", "vllm_ascend": "0.23.0"}}))
+
+
+def _patch_script(diff_status="diff", n_config_cycles=2):
+    req = {"title": "drop a copy in fused_moe", "hypothesis": "x.clone() copies activations every layer",
+           "target": {"repo": "vllm_ascend", "paths_hint": ["vllm_ascend/ops/"], "symbols_hint": ["fused_moe"]},
+           "risk": "low", "predicted_gain_pct": 5}
+    tq = {"title": "task queue 1", "hypothesis": "h", "predicted_gain_pct": 5, "risk": "low",
+          "changes": [{"key": "env.TASK_QUEUE_ENABLE", "value_json": "\"1\""}]}
+    eager = {"title": "eager", "hypothesis": "h", "predicted_gain_pct": -5, "risk": "low",
+             "changes": [{"key": "server_args.enforce-eager", "value_json": "true"}]}
+    final = {"status": diff_status, "diff": PATCH_DIFF if diff_status == "diff" else "",
+             "rationale": "the clone is never written to" if diff_status == "diff" else "not lossless",
+             "touches": ["vllm_ascend/ops/fused_moe.py"], "expected_effect": "one copy less", "risks": "none"}
+    return {"planner": [{"analysis": "a", "stop_suggestion": None, "candidates": [tq], "patch_requests": [req]},
+                        {"analysis": "b", "stop_suggestion": None, "candidates": [eager], "patch_requests": []}],
+            "specialist": [[{"tool_calls": [{"name": "search", "args": {"regex": "clone", "path_glob": "vllm_ascend/**"}},
+                                            {"name": "read_file", "args": {"path": "vllm_ascend/ops/fused_moe.py"}}]},
+                            {"final": final}]]}
+
+
+def _patch_session(workdir, harvest, script, *, approve=True, note="", effect=1.08, **budget):
+    import hashlib
+
+    from fermat.approval import ApprovalQueue
+
+    _mirror(workdir)
+    (workdir / "s.json").write_text(json.dumps(script))
+    cfg = make_cfg(proposer={"kind": "llm", "kb_warm_start": False}, patch={"enabled": True},
+                   budget=dict({"max_cycles": 2, "npu_hours": 20.0, "plateau_cycles": 5}, **budget))
+    cfg.llm.fake_script = str(workdir / "s.json")
+    c, ex = open_synthetic(cfg, workdir, harvest, seed=2, cv=0.005)
+    ex.patch_effects[hashlib.sha256(PATCH_DIFF.encode()).hexdigest()] = effect
+    decided = []
+    real_sleep = ex.sleep
+
+    def sleep(sec):  # the user answers while the coordinator waits on the approval queue
+        q = ApprovalQueue(c.store.root)
+        for it in q.items():
+            if it.state == "pending" and c.state.approval_wait_started is not None:
+                q.decide(it.id, approve, note=note, user="tester")
+                decided.append(it.id)
+        real_sleep(sec)
+
+    ex.sleep = sleep
+    return c, ex, decided
+
+
+def test_patch_request_author_approve_keep(workdir, harvest):
+    c, ex, decided = _patch_session(workdir, harvest, _patch_script())
+    st = c.run()
+    by = {r.change.title: r for r in c.store.candidates()}
+    p = by["drop a copy in fused_moe"]
+    assert decided == ["a0001"] and p.approval == "a0001"
+    assert p.change.kind == "patch" and p.change.patches[0].preimages  # sealed by the gate
+    assert p.specialist["status"] == "diff" and "diff" not in p.specialist
+    assert p.cycle == 3 and p.change.parent == by["task queue 1"].change.id  # re-based on the new incumbent
+    assert p.decision == "keep", (p.decision, p.decision_reason, p.screen_gain, p.gain)
+    assert st.incumbent == p.change.id and st.stop_reason == "max_cycles"
+    # the confirm trial overlays the patch only on the candidate arm
+    t = c.store.load_trial(p.confirm_trial)
+    arms = {a.label: a for a in t.spec.arms}
+    assert arms[p.change.id].server.patches and not arms[by["task queue 1"].change.id].server.patches
+    # the final trial carries the incumbent's patch, the stock arm none
+    fin = c.store.load_trial(st.final_trial)
+    assert {a.label: bool(a.server.patches) for a in fin.spec.arms} == {"stock": False, "incumbent": True}
+    # the specialist's loop is recorded step by step
+    steps = (c.store.root / "llm").glob("*-specialist.steps.jsonl")
+    events = [json.loads(x) for f in steps for x in f.read_text().splitlines()]
+    assert [e["name"] for e in events if e["event"] == "tool"] == ["search", "read_file"]
+    report = (c.store.root / "report.md").read_text()
+    assert "## Source patches" in report and "not contained" in report and "approved by tester" in report
+    kb = [json.loads(x) for x in (workdir / "kb.jsonl").read_text().splitlines()]
+    rec = next(r for r in kb if r["kind"] == "patch")
+    assert rec["change"]["patches"][0]["sha256"] == p.change.patches[0].sha256 and "diff" not in rec["change"]["patches"][0]
+
+
+def test_patch_declined_by_user_reaches_the_planner(workdir, harvest):
+    c, ex, decided = _patch_session(workdir, harvest, _patch_script(), approve=False, note="touches the MoE path")
+    st = c.run()
+    p = next(r for r in c.store.candidates() if r.change.kind == "patch")
+    assert decided == ["a0001"] and p.stage == "declined_user" and "touches the MoE path" in p.decision_reason
+    assert p.screen_trial is None  # never measured
+    assert any("user's note: touches the MoE path" in x for x in c.patch_state())
+    assert st.stop_reason == "max_cycles"
+
+
+def test_specialist_decline_is_recorded_and_nothing_queued(workdir, harvest):
+    c, ex, decided = _patch_session(workdir, harvest, _patch_script(diff_status="decline"))
+    c.run()
+    p = next(r for r in c.store.candidates() if r.change.kind == "patch")
+    assert p.stage == "declined_specialist" and p.specialist["rationale"] == "not lossless"
+    assert decided == [] and not (c.store.root / "approvals").exists()
+    planner_user = c.proposer.session.provider.last_user["planner"]
+    assert "declined_specialist; specialist: not lossless" in planner_user
+
+
+def test_overlay_not_loaded_rejects_the_patch(workdir, harvest):
+    c, ex, decided = _patch_session(workdir, harvest, _patch_script(), effect="overlay_not_loaded")
+    c.run()
+    p = next(r for r in c.store.candidates() if r.change.kind == "patch")
+    assert p.failure_class == "overlay_not_loaded" and p.decision == "reject"
+    from fermat.kb import admissible
+    assert admissible(p)
+
+
+def test_approval_wait_expires_then_finalizes(workdir, harvest):
+    c, ex, decided = _patch_session(workdir, harvest, _patch_script())
+    ex.sleep = type(ex).sleep.__get__(ex)  # nobody answers
+    c.cfg.patch.approval_wait_hours = 0.5
+    t0 = ex.now()
+    st = c.run()
+    p = next(r for r in c.store.candidates() if r.change.kind == "patch")
+    assert p.stage == "awaiting_approval" and st.stop_reason == "max_cycles" and st.done
+    ev = [e["event"] for e in c.store.events()]
+    assert "approval_wait" in ev and "approval_wait_expired" in ev
+    assert ex.now() - t0 >= 1800
+
+
+def test_export_patch(workdir, harvest, monkeypatch):
+    from argparse import Namespace
+
+    from fermat import cli
+
+    c, ex, decided = _patch_session(workdir, harvest, _patch_script())
+    st = c.run()
+    monkeypatch.setattr(cli, "project_root", lambda: workdir)
+    pid = st.incumbent
+    assert cli.cmd_export_patch(Namespace(session=st.session_id, candidate=pid, out="patches", any=False,
+                                          data_root="runs")) == 0
+    diff = (workdir / "patches" / f"{st.session_id}-{pid}.diff").read_text()
+    assert diff.startswith("--- a/vllm_ascend/ops/fused_moe.py\n+++ b/vllm_ascend/ops/fused_moe.py\n")
+    note = (workdir / "patches" / f"{st.session_id}-{pid}.md").read_text()
+    assert "confirmed gain: +" in note and "approved by tester" in note and "FINALIZE" in note
+    with pytest.raises(SystemExit, match="bad candidate id"):
+        cli.cmd_export_patch(Namespace(session=st.session_id, candidate="../x", out="p", any=False, data_root="runs"))
+    tq = next(r.change.id for r in c.store.candidates() if r.change.kind == "config")
+    with pytest.raises(SystemExit, match="carries no source patch"):
+        cli.cmd_export_patch(Namespace(session=st.session_id, candidate=tq, out="p", any=False, data_root="runs"))
+
+
+def test_resume_with_pending_approval(workdir, harvest):
+    """Killed while waiting on the approval queue; the user approves while nothing runs; resume keeps it."""
+    from fermat.approval import ApprovalQueue
+
+    c, ex, decided = _patch_session(workdir, harvest, _patch_script())
+
+    class Killed(Exception):
+        pass
+
+    real = type(ex).sleep.__get__(ex)
+
+    def die(sec):
+        if c.state.approval_wait_started is not None:
+            raise Killed
+        real(sec)
+
+    ex.sleep = die
+    with pytest.raises(Killed):
+        c.run()
+    assert c.state.approval_wait_started is not None
+    sid = c.state.session_id
+    q = ApprovalQueue(c.store.root)
+    q.decide("a0001", True, user="tester")
+    ex.sleep = type(ex).sleep.__get__(ex)
+    c2, _ = open_synthetic(c.cfg, workdir, harvest, executor=ex, session_id=sid)
+    c2.outbox = workdir
+    st = c2.run()
+    p = next(r for r in c2.store.candidates() if r.change.kind == "patch")
+    assert p.decision == "keep" and st.incumbent == p.change.id and st.approval_wait_started is None
+
+
+def test_cost_statement_mentions_approval_and_sandbox():
+    from fermat.cli import session_cost_statement
+
+    cfg = make_cfg(proposer={"kind": "llm"}, patch={"enabled": True})
+    t = session_cost_statement(cfg)
+    assert "waits for your approval" in t and "not contained" in t
+    cfg.patch.require_approval = False
+    assert "WITHOUT your review" in session_cost_statement(cfg)
+    assert "Source patches" not in session_cost_statement(make_cfg())

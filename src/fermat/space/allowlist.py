@@ -152,10 +152,12 @@ def deep_merge(base: dict, delta: dict) -> dict:
 def materialize(*deltas: ConfigDelta) -> EffectiveConfig:
     """stock ⊕ incumbent chain ⊕ delta. Stock is the empty config (vLLM defaults)."""
     acc: dict[str, dict] = {s: {} for s in SECTIONS}
+    patches: list = []
     for d in deltas:
         for s in SECTIONS:
             acc[s] = deep_merge(acc[s], getattr(d, s))
-    return EffectiveConfig(**acc)
+        patches += [p for p in d.patches if p.sha256 not in {q.sha256 for q in patches}]
+    return EffectiveConfig(**acc, patches=patches)
 
 
 def gate(cfg: EffectiveConfig, allow: Allowlist, *, policy: str = "lossless",

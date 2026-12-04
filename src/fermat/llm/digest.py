@@ -16,8 +16,13 @@ from ..models import CandidateRecord, EffectiveConfig, Measurement
 
 
 def _fmt_delta(rec: CandidateRecord) -> str:
-    d = rec.change.delta().model_dump()
-    return json.dumps({k: v for k, v in d.items() if v}, sort_keys=True, separators=(",", ":"))
+    d = rec.change.delta().model_dump(exclude={"patches"})
+    out = json.dumps({k: v for k, v in d.items() if v}, sort_keys=True, separators=(",", ":"))
+    if rec.change.patches:  # the diff itself is long; the digest names it, the approval item holds it
+        out += " + " + ", ".join(f"patch {p.repo} {p.sha256[:12]}" for p in rec.change.patches)
+    elif rec.change.kind == "patch":
+        out += " + patch (" + rec.stage + ")"
+    return out
 
 
 def _pct(x: float | None) -> str:

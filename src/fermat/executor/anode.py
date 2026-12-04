@@ -73,7 +73,7 @@ class AnodeExecutor:
         if p.returncode == 4:
             raise ExecutorError(f"anode session {req.name} already running (coordinator bug)")
         if p.returncode != 0:
-            raise ExecutorError(f"anode run failed (exit {p.returncode}): {p.stderr.strip()[-800:]}")
+            raise ExecutorError(f"anode run failed (exit {p.returncode}): {p.stderr.strip()[-800:]} {p.stdout.strip()[-800:]}".rstrip())
         try:
             doc = json.loads(p.stdout.strip().splitlines()[-1])
         except (ValueError, IndexError) as e:

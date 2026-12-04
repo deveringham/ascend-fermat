@@ -51,7 +51,9 @@ class CycleState(BaseModel):
     """Per-cycle working state, so a resumed coordinator continues mid-cycle."""
 
     cycle: int
-    step: str = "PLAN"  # PLAN REVIEW GATE SCREEN CONFIRM DECIDE LEARN
+    step: str = "PLAN"  # PLAN [AUTHOR] REVIEW GATE SCREEN CONFIRM DECIDE LEARN
+    carried: list[str] = []  # approved patch candidates from earlier cycles, screened ahead of new ones (spec 2 §9.2)
+    carry_only: bool = False  # a cycle started only to screen approved patches (no PLAN)
     candidates: list[str] = []  # all ids proposed this cycle
     approved: list[str] = []
     gated: list[str] = []
@@ -96,6 +98,7 @@ class SessionState(BaseModel):
     stop_reason: str | None = None
     est: dict = {}  # learned estimates: startup_s, out_tok_s, acc_s_per_q
     warnings: list[str] = []
+    approval_wait_started: float | None = None  # executor clock; spec 2 §16 wait for pending approvals
     done: bool = False
 
 

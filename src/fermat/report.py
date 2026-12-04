@@ -185,6 +185,31 @@ def write_report(store: SessionStore, cfg, st: SessionState, allow, *, versions:
                 L.append(f"- {arm}: sweep trial ended {cls}")
             L.append("")
 
+    # ------------------------------------------------------------ source patches (spec 2 §14.3, §16)
+    patch_cands = [r for r in cands if r.change.kind == "patch"]
+    if patch_cands:
+        from .approval import SANDBOX_NOTE, ApprovalQueue
+
+        q = ApprovalQueue(store.root)
+        L += ["## Source patches", "", SANDBOX_NOTE, "",
+              "| id | title | stage / decision | diff | files, changed lines | approval |", "|---|---|---|---|---|---|"]
+        for r in patch_cands:
+            item = q.get(r.approval) if r.approval else None
+            appr = "-"
+            if item is not None:
+                appr = item.state + (f" by {item.decision.by} at {item.decision.at}" if item.decision else "")
+                if item.decision and item.decision.note:
+                    appr += f": {item.decision.note}"
+            st_ = (r.gate_detail or {}).get("stats") or {}
+            diff = ", ".join(f"{p.repo} {p.sha256[:12]} ({p.origin})" for p in r.change.patches) or "-"
+            why = r.decision or r.stage
+            if r.stage == "declined_specialist":
+                why += ": " + str((r.specialist or {}).get("rationale", ""))[:160]
+            L.append(f"| {r.change.id} | {r.change.title.replace('|', '/')} | {why.replace('|', '/')} | {diff} | "
+                     f"{st_.get('files', '-')}, {st_.get('changed_lines', '-')} | {appr.replace('|', '/')} |")
+        L += ["", f"Diffs: `{store.root / 'approvals'}`; a kept patch exports with `fermat export-patch "
+                  f"{st.session_id} <id>`.", ""]
+
     # ------------------------------------------------------------ infra events
     infra = [t for t in trials if t.infra_attempts or t.classification == "infra_failed"]
     foreign = [t for t in trials if any(r and r.foreign_processes_seen
@@ -229,7 +254,8 @@ def write_report(store: SessionStore, cfg, st: SessionState, allow, *, versions:
 
 REPORT_SCHEMA = 1
 CANDIDATE_FIELDS = ("cycle", "stage", "screen_gain", "gain", "ci95", "decision", "decision_reason", "failure_class",
-                    "failure_hint", "accuracy_delta_points", "lesson", "screen_trial", "confirm_trial")
+                    "failure_hint", "accuracy_delta_points", "lesson", "screen_trial", "confirm_trial",
+                    "patch_request", "specialist", "approval", "gate_detail")
 
 
 def report_doc(cfg, st: SessionState, cands, trials, *, versions: dict, allow_hash: str, command: list[str],

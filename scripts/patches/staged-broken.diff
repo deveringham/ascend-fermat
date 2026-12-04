@@ -1,0 +1,10 @@
+--- a/worker/worker.py
++++ b/worker/worker.py
+@@ -17,6 +17,7 @@
+ # Adapted from vllm-project/vllm/vllm/worker/gpu_worker.py
+ #
+ 
++raise RuntimeError("fermat staged broken patch (spec 2 §17.5 N2): this worker module must not import")
+ import copy
+ import gc
+ import logging

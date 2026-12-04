@@ -77,3 +77,46 @@ class FakeProvider:
                            "lesson": f"Synthetic lesson for {cid}.", "confidence": "low"} for cid in ids]}
 
 
+
+    # ---------------------------------------------------------------- tool loop (spec 2 §10.1)
+
+    def tool_session(self, *, role: str, system: str, user: str, tools, final_schema: type[BaseModel],
+                     max_output_tokens: int, effort: str | None = None) -> "_FakeToolSession":
+        """Scripted steps for `role`: a list of {"tool_calls": [{"name", "args"}]} or {"final": {...}} entries,
+        consumed in order (one loop per list in `script[role]`, a list of such lists). Without a script the
+        fake specialist lists files once and then declines."""
+        self.last_user[role] = user
+        i = self.counts.get(role, 0)
+        self.counts[role] = i + 1
+        if self.script and role in self.script:
+            loops = self.script[role]
+            steps = loops[min(i, len(loops) - 1)]
+        else:
+            steps = [{"tool_calls": [{"name": "list_files", "args": {"dir": "vllm_ascend", "glob": "*.py"}}]},
+                     {"final": {"status": "decline", "diff": "", "rationale": "fake specialist declines",
+                                "touches": [], "expected_effect": "", "risks": ""}}]
+        return _FakeToolSession(steps, system, user)
+
+
+class _FakeToolSession:
+    def __init__(self, steps: list[dict], system: str, user: str):
+        self.steps, self.i = steps, 0
+        self.results: list = []
+        self.size = len(system + user) // 4
+
+    def step(self, *, allow_tools: bool):
+        from .tools import ToolCall, ToolStep
+
+        s = self.steps[min(self.i, len(self.steps) - 1)]
+        self.i += 1
+        usage = Usage(input_tokens=self.size, output_tokens=50)
+        if "final" in s or not allow_tools:
+            doc = s.get("final") or next((x["final"] for x in self.steps if "final" in x), {})
+            text = doc if isinstance(doc, str) else json.dumps(doc)
+            return ToolStep(calls=[], final_text=text, usage=usage, cost_usd=0.0, stop_reason="end_turn", model="fake")
+        calls = [ToolCall(id=f"t{self.i}.{j}", name=c["name"], args=c.get("args", {}))
+                 for j, c in enumerate(s["tool_calls"])]
+        return ToolStep(calls=calls, final_text=None, usage=usage, cost_usd=0.0, stop_reason="tool_use", model="fake")
+
+    def add_results(self, results, note=None) -> None:
+        self.results.append(([(c.name, out, err) for c, out, err in results], note))

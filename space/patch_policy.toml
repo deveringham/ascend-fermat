@@ -1,0 +1,70 @@
+# Patch policy (spec 2 §9.4, §15): which installed source files a stage-B patch may touch.
+# Paths are package-relative (no "vllm/" or "vllm_ascend/" prefix). Globs: `*` matches within one path
+# component, `**` across components. A file must match an `allow` glob and no `deny` glob. New files may only
+# be created under `new_file_dirs`.
+#
+# The deny lists protect the measurement (spec 1 principle 4): the benchmark client, request handling, sampling
+# parameter parsing and the sampler/logprob path are what the fixed benchmark and the accuracy protocol
+# (logprob probes, McNemar gate) observe. A patch there could make the numbers lie instead of the server faster.
+# In addition, any changed line that mentions a request field in `deny_identifiers` is refused, wherever it is.
+#
+# Reviewed 2026-12-03 against the vllm 0.23.0 / vllm-ascend 0.23.0 layout (spec 2 §3.1). Widen only with a reason.
+
+[limits]
+max_lines = 400       # changed (added + removed) lines per patch
+max_files = 8
+max_new_files = 2
+
+[vllm_ascend]
+allow = ["**/*.py"]
+deny = [
+  "**/sample/**",          # samplers (sample/, worker/v2/sample/): the accuracy probes read their output
+  "**/*logprob*.py",
+  "envs.py",               # the env registry fermat validates config against (harvest)
+  "_version.py",
+]
+new_file_dirs = ["ops/", "patch/platform/", "patch/worker/", "attention/", "worker/", "compilation/"]
+
+[vllm]
+allow = [
+  "model_executor/**/*.py",
+  "kernels/**/*.py",
+  "v1/attention/**/*.py",
+  "v1/worker/**/*.py",
+  "v1/core/**/*.py",
+  "v1/engine/core.py",
+  "v1/executor/**/*.py",
+  "distributed/**/*.py",
+  "compilation/**/*.py",
+  "forward_context.py",
+]
+deny = [
+  "benchmarks/**",
+  "entrypoints/**",
+  "sampling_params.py",
+  "**/sample/**",          # v1/sample/, v1/worker/gpu/sample/
+  "**/*logprob*.py",       # logprobs.py, v1/engine/logprobs.py, prompt_logprob.py, ...
+  "outputs.py",
+  "v1/outputs.py",
+  "transformers_utils/**",  # tokenizers and chat templates
+  "tokenizers/**",
+  "envs.py",
+  "_version.py",
+]
+new_file_dirs = []
+
+[checks]
+# Request fields that steer the benchmark or the accuracy protocol (spec 2 §9.4). Matched as whole words on
+# added and removed lines.
+deny_identifiers = ["seed", "ignore_eos", "max_tokens", "logprobs", "prompt_logprobs", "min_tokens"]
+
+# Static red flags in added code (spec 2 §15.5). An entry in [[ast_allow]] exempts a module or call for one glob.
+red_flag_modules = ["subprocess", "socket", "ctypes", "shutil", "importlib", "urllib", "http", "requests",
+                    "aiohttp", "multiprocessing", "pickle", "marshal"]
+red_flag_calls = ["eval", "exec", "compile", "__import__", "os.system", "os.popen", "os.remove", "os.unlink",
+                  "os.rmdir", "os.execv", "os.execve", "os.spawnv", "os.fork", "os.kill"]
+
+# [[ast_allow]]
+# repo = "vllm_ascend"
+# glob = "ops/some_module.py"
+# names = ["importlib"]

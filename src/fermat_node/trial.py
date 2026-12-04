@@ -18,8 +18,8 @@ import time
 import traceback
 import urllib.request
 
-from . import accuracy, bench, failure, profile
-from .server import Server, device_processes, tool_path, wait_devices_clear
+from . import accuracy, bench, failure, overlay, profile
+from .server import Server, descendants, device_processes, tool_path, wait_devices_clear
 
 
 def _now() -> str:
@@ -88,8 +88,44 @@ class Driver:
             "started": _now(), "ended": "", "complete": False, "infra_reason": None,
         }
         self.server: Server | None = None
+        self.overlays: dict[str, str] = {}  # arm label -> overlay dir
+        self.overlay_env: dict[str, dict] = {}  # arm label -> library path vars pointing into the overlay
 
     # -------------------------------------------------------------- helpers
+
+    def arm_overlay(self, arm: dict, ao: dict) -> tuple[str | None, str]:
+        """Build (once per arm) the overlay of the arm's approved patches (spec 2 §9.3).
+        Returns (overlay dir or None, error). A pre-image mismatch is the environment's fault (the venv is not
+        the mirrored version): the trial becomes infra_failed. Anything else fails the arm."""
+        patches = arm["server"].get("patches") or []
+        if not patches:
+            return None, ""
+        label = arm["label"]
+        if label in self.overlays:
+            return self.overlays[label], ""
+        dest = os.path.join(self.job_dir or self.out, "overlay", label)
+        try:
+            man = overlay.build(dest, patches)
+        except overlay.OverlayError as e:
+            msg = str(e)
+            if "differs from the coordinator's mirror" in msg or "does not exist in the venv" in msg:
+                self.infra(f"overlay: {msg}")
+            ao.update(status="overlay_not_loaded", failure_hint=f"overlay_build_failed: {msg}"[:500])
+            return None, msg
+        lib_env, problems = overlay.library_env(man, os.environ)
+        if problems:
+            msg = "; ".join(problems)
+            self.infra(f"overlay: {msg}")
+            ao.update(status="overlay_not_loaded", failure_hint=f"overlay_env_mismatch: {msg}"[:500])
+            return None, msg
+        man["env"] = lib_env
+        overlay.write_manifest(os.path.join(self.out, f"overlay-{label}.json"), man)
+        ao["overlay"] = {"dir": dest, "env": lib_env,
+                         "packages": {k: {kk: vv for kk, vv in v.items() if kk != "source"}
+                                      for k, v in man["packages"].items()}}
+        self.overlays[label] = dest
+        self.overlay_env[label] = lib_env
+        return dest, ""
 
     def arm_out(self, label: str) -> dict:
         return next(a for a in self.result["arms"] if a["arm"] == label)
@@ -137,7 +173,14 @@ class Driver:
             argv += ["--profiler-config", json.dumps({"profiler": "torch", "torch_profiler_dir": self.raw,
                                                       "torch_profiler_with_stack": False,
                                                       "torch_profiler_record_shapes": True})]
-        self.server = srv = Server(argv, arm["server"].get("env", {}), log_path, self.port)
+        env = dict(arm["server"].get("env", {}))
+        ov, err = self.arm_overlay(arm, ao)
+        if err:
+            return
+        if ov:  # overlay first; keep src/ and CANN's pyACL entries (CLAUDE.md job-command rule)
+            env["PYTHONPATH"] = overlay.python_path(ov, os.environ.get("PYTHONPATH"))
+            env.update(self.overlay_env.get(arm["label"], {}))
+        self.server = srv = Server(argv, env, log_path, self.port)
         srv.start()
         status, secs = srv.wait_ready(spec["startup_timeout_s"])
         ao["startup_s"].append(round(secs, 1))
@@ -149,6 +192,16 @@ class Driver:
                 self.infra(f"{hint} during start-up")
             ao.update(status=status, failure_hint=hint, log_excerpt=tail)
             return
+        if ov:
+            pids = [srv.proc.pid] + descendants(srv.proc.pid) if srv.proc else []
+            pkgs = sorted({p["repo"] for p in arm["server"]["patches"]})
+            loaded, evidence = overlay.check_loaded(srv.log_text(), ov, pkgs, pids)
+            ao.setdefault("overlay", {})["evidence"] = evidence
+            if not loaded:
+                ao.update(status="overlay_not_loaded", failure_hint="overlay_not_loaded: " +
+                          "; ".join(evidence["problems"])[:400], log_excerpt=srv.log_tail(40))
+                self.stop_server()
+                return
 
         base_url = srv.base_url
         bench_timeout = max(900.0, 4.0 * bp["num_prompts"] * wl["osl"] * 0.2 / max(1, min(bp["concurrency"])))

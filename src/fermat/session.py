@@ -70,7 +70,7 @@ def open_session(cfg: Config, *, config_text: str, code_root: Path, data_root: P
     coord = Coordinator(cfg, store=store, state=state, executor=executor, allowlist=allow, harvest=harvest,
                         proposer=proposer, llm_session=session, reference=reference,
                         kb=KB(code_root / "kb" / "experiences.jsonl"), crash_hook=crash_hook, log=log,
-                        trial_python=trial_python)
+                        trial_python=trial_python, code_root=code_root)
     if kind == "llm":
         _bind_live_digest(coord, proposer)
     return coord

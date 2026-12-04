@@ -22,6 +22,29 @@ class _M(BaseModel):
 # ---------------------------------------------------------------- candidates
 
 
+class Patch(_M):
+    """A source patch of an installed package (spec 2 §9.1). LLM-written code is data: it runs only after the
+    user approved its exact sha256, inside a trial job, through the overlay (spec 2 §2, §9.3, §16)."""
+
+    repo: Literal["vllm", "vllm_ascend"]  # the import package the diff applies to
+    base_version: str  # installed version the diff was made against
+    diff: str  # unified diff, paths relative to the package root
+    sha256: str = ""  # of `diff`, set by the coordinator (never trusted from a proposer)
+    origin: Literal["specialist", "upstream"] = "specialist"
+    upstream: dict | None = None  # {"repo_url", "commit", "pr": int | None, "title"}
+    # sha256 of each edited file's content before this diff, on the mirror after the incumbent chain's patches;
+    # set by the gate, checked by the node's overlay builder (spec 2 §9.3 step 3)
+    preimages: dict[str, str] = {}
+
+    def sealed(self) -> "Patch":
+        """A copy whose sha256 is recomputed from the diff."""
+        return self.model_copy(update={"sha256": hashlib.sha256(self.diff.encode("utf-8")).hexdigest()})
+
+    @property
+    def key(self) -> str:
+        return f"patch.{self.repo}:{self.sha256[:12]}"
+
+
 class ConfigDelta(_M):
     """The tunable parts of a serving configuration (a delta or a full config)."""
 
@@ -29,16 +52,19 @@ class ConfigDelta(_M):
     env: dict[str, str] = {}
     compilation_config: dict[str, Any] = {}
     additional_config: dict[str, Any] = {}
+    patches: list[Patch] = []  # addition (spec 2 §9.1): applied in order, after the incumbent chain's patches
 
     def is_empty(self) -> bool:
-        return not (self.server_args or self.env or self.compilation_config or self.additional_config)
+        return not (self.server_args or self.env or self.compilation_config or self.additional_config
+                    or self.patches)
 
     def keys(self) -> list[str]:
-        """Dotted names of every changed leaf, e.g. 'server_args.max-num-seqs'."""
+        """Dotted names of every changed leaf, e.g. 'server_args.max-num-seqs'; patches as 'patch.<repo>:<sha>'."""
         out = [f"server_args.{k}" for k in self.server_args]
         out += [f"env.{k}" for k in self.env]
         for sect in ("compilation_config", "additional_config"):
             out += [f"{sect}.{k}" for k in _leaf_paths(getattr(self, sect))]
+        out += [p.key for p in self.patches]
         return out
 
 
@@ -46,7 +72,11 @@ class EffectiveConfig(ConfigDelta):
     """A fully materialised configuration: stock ⊕ incumbent chain ⊕ delta (§6.1)."""
 
     def canonical(self) -> str:
-        return json.dumps(self.model_dump(), sort_keys=True, separators=(",", ":"))
+        """Config-only digests are unchanged by the patches field; patches count by (repo, sha256)."""
+        d = self.model_dump(exclude={"patches"})
+        if self.patches:
+            d["patches"] = [[p.repo, p.sealed().sha256] for p in self.patches]
+        return json.dumps(d, sort_keys=True, separators=(",", ":"))
 
     def digest(self) -> str:
         return hashlib.sha256(self.canonical().encode()).hexdigest()[:16]
@@ -65,7 +95,7 @@ def _leaf_paths(d: dict[str, Any], prefix: str = "") -> list[str]:
 
 class ChangeSet(ConfigDelta):
     id: str  # "c0007", assigned by the coordinator
-    kind: Literal["config"] = "config"  # stage B adds "patch", stage C "kernel"
+    kind: Literal["config", "patch"] = "config"  # spec 2 §9.1 adds "patch"; stage C will add "kernel"
     parent: str | None = None  # incumbent id it modifies (None = stock)
     title: str = Field(max_length=80)
     hypothesis: str = Field(max_length=600)
@@ -77,7 +107,7 @@ class ChangeSet(ConfigDelta):
     def delta(self) -> ConfigDelta:
         return ConfigDelta(server_args=self.server_args, env=self.env,
                            compilation_config=self.compilation_config,
-                           additional_config=self.additional_config)
+                           additional_config=self.additional_config, patches=self.patches)
 
 
 # ---------------------------------------------------------------- trial spec
@@ -87,6 +117,7 @@ class ServerConfig(_M):
     args: list[str]  # argv after "vllm serve <path>", built by the coordinator
     env: dict[str, str] = {}
     devices: int = 1  # tp * dp
+    patches: list[Patch] = []  # addition (spec 2 §9.3): approved patches the driver overlays for this arm
 
 
 class Arm(_M):
@@ -231,7 +262,7 @@ class AccuracyOutcome(_M):
 
 
 ArmStatus = Literal["ok", "server_failed", "startup_timeout", "bench_failed",
-                    "degenerate_output", "infra_failed"]
+                    "degenerate_output", "infra_failed", "overlay_not_loaded"]
 
 
 class ArmOutcome(_M):
@@ -241,6 +272,7 @@ class ArmOutcome(_M):
     failure_hint: str | None = None
     log_excerpt: str | None = None
     accuracy: AccuracyOutcome | None = None
+    overlay: dict | None = None  # addition (spec 2 §9.3 step 5): overlay manifest and import evidence
 
 
 class TrialResult(_M):
@@ -268,7 +300,7 @@ class TrialResult(_M):
 # ---------------------------------------------------------------- coordinator side
 
 Classification = Literal["ok", "infra_failed", "server_failed", "startup_timeout",
-                         "bench_failed", "degenerate_output", "accuracy_failed", "overtime"]
+                         "bench_failed", "degenerate_output", "accuracy_failed", "overtime", "overlay_not_loaded"]
 
 
 class AttemptRecord(_M):
@@ -321,8 +353,14 @@ class CandidateRecord(_M):
     change: ChangeSet
     cycle: int
     effective: EffectiveConfig | None = None
-    stage: Literal["proposed", "vetoed", "rejected_gate", "gated", "screened",
-                   "confirmed", "decided"] = "proposed"
+    # patch candidates (spec 2 §9.2): requested -> proposed (authored) | declined_specialist; after the gate
+    # awaiting_approval -> gated (approved, screened in a later cycle) | declined_user
+    stage: Literal["requested", "declined_specialist", "proposed", "vetoed", "rejected_gate", "awaiting_approval",
+                   "declined_user", "gated", "screened", "confirmed", "decided"] = "proposed"
+    patch_request: dict | None = None  # the planner's request (spec 2 §9.2)
+    specialist: dict | None = None  # the specialist's answer without the diff, plus its llm call number
+    approval: str | None = None  # approval item id (runs/<session>/approvals/<id>.json)
+    gate_detail: dict | None = None  # patch candidates: the diff gate's stats and touched files
     critic: dict | None = None
     gate_reasons: list[str] = []
     feasibility: dict | None = None

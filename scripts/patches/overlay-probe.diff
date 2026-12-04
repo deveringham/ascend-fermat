@@ -1,0 +1,10 @@
+--- a/worker/worker.py
++++ b/worker/worker.py
+@@ -17,6 +17,7 @@
+ # Adapted from vllm-project/vllm/vllm/worker/gpu_worker.py
+ #
+ 
++# fermat overlay probe (spec 2 §19.3): this module was loaded from a fermat overlay.
+ import copy
+ import gc
+ import logging

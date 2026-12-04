@@ -146,6 +146,24 @@ class SweepCfg(_S):
     prompt_rounds: int = Field(4, ge=1)
 
 
+class PatchCfg(_S):
+    """Stage B: source patches (spec 2 §9, §16). Off unless enabled; LLM-written code always waits for approval."""
+    enabled: bool = False
+    requests_per_cycle: int = Field(1, ge=0, le=3)
+    require_approval: bool = True  # MUST stay true unless the user sets it false (spec 2 §16)
+    approval_wait_hours: float = Field(12.0, ge=0)
+    poll_seconds: int = Field(60, ge=5)
+    policy: str = "space/patch_policy.toml"
+
+
+class SpecialistCfg(_S):
+    """Tool loop budgets of the stage B specialist (spec 2 §10.1)."""
+    max_tool_calls: int = Field(40, ge=1, le=200)
+    max_tokens_total: int = Field(1_500_000, ge=10_000)
+    max_tool_result_chars: int = Field(20_000, ge=1000)
+    max_output_tokens: int = Field(32_000, ge=1000)
+
+
 class BudgetCfg(_S):
     npu_hours: float = Field(6.0, gt=0)
     wall_hours: float = Field(12.0, gt=0)
@@ -165,6 +183,7 @@ class EffortCfg(_S):
     planner: str = "high"
     critic: str = "medium"
     analyst: str = "low"
+    specialist: str = "high"
 
 
 class PriceCfg(_S):
@@ -197,6 +216,8 @@ class Config(_S):
     budget: BudgetCfg = BudgetCfg()
     sweep: SweepCfg = SweepCfg()
     profile: ProfileCfg = ProfileCfg()
+    patch: PatchCfg = PatchCfg()
+    specialist: SpecialistCfg = SpecialistCfg()
     proposer: ProposerCfg = ProposerCfg()
     llm: LLMCfg = LLMCfg()
 
@@ -209,6 +230,8 @@ class Config(_S):
             raise ValueError(f"workload.tp ({w.tp}) exceeds the {len(self.node.npu_list)} devices in node.npus")
         if self.llm.provider == "openai_compat" and not self.llm.base_url:
             raise ValueError("llm.base_url is required for provider openai_compat")
+        if self.patch.enabled and self.proposer.kind != "llm":
+            raise ValueError("patch.enabled needs proposer.kind = \"llm\" (patch requests come from the planner)")
         if self.node.mode == "local" and self.llm.provider == "anthropic":
             warnings.warn("node.mode = local with the anthropic provider: the API was unreachable from the "
                           "node's region (spec §3); continuing as configured", stacklevel=2)

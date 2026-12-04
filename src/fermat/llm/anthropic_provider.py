@@ -108,3 +108,65 @@ class AnthropicProvider:
                                     latency_s=time.monotonic() - t0, model=getattr(msg, "model", self.model),
                                     request=req_log, notes=notes)
         raise LLMError(f"{role}: hit max_tokens twice")
+
+    # ---------------------------------------------------------------- tool loop (spec 2 §10.1)
+
+    def tool_session(self, *, role: str, system: str, user: str, tools, final_schema: type[BaseModel],
+                     max_output_tokens: int, effort: str | None = None) -> "_AnthropicToolSession":
+        return _AnthropicToolSession(self, role, system, user, tools, final_schema, max_output_tokens, effort)
+
+
+class _AnthropicToolSession:
+    """Manual tool-use loop state. The final answer is constrained by output_config.format (allowed together
+    with tools); tool_choice is auto, or none once the tool budget is spent (never forced). The whole assistant
+    content, thinking and fallback blocks included, is appended back unchanged."""
+
+    def __init__(self, prov: AnthropicProvider, role, system, user, tools, final_schema, max_tokens, effort):
+        self.p, self.role, self.max_tokens, self.effort = prov, role, max_tokens, effort
+        self.system = [{"type": "text", "text": system, "cache_control": {"type": "ephemeral"}}]
+        self.tools = [{"name": t.name, "description": t.description, "input_schema": t.schema, "strict": True}
+                      for t in tools]
+        self.schema = strict_schema(final_schema)
+        self.messages: list[dict] = [{"role": "user", "content": [{"type": "text", "text": user}]}]
+
+    def step(self, *, allow_tools: bool):
+        from .tools import ToolCall, ToolStep
+
+        output_config: dict = {"format": {"type": "json_schema", "schema": self.schema}}
+        if self.effort:
+            output_config["effort"] = self.effort
+        req = {"model": self.p.model, "max_tokens": self.max_tokens, "system": self.system, "messages": self.messages,
+               "tools": self.tools, "tool_choice": {"type": "auto" if allow_tools else "none"},
+               "output_config": output_config, "betas": [FALLBACK_BETA], "fallbacks": "default",
+               "cache_control": {"type": "ephemeral"}}  # automatic: caches up to the newest block, no history edits
+        msg = self.p._call(req)
+        u = msg.usage
+        usage = Usage(input_tokens=u.input_tokens or 0, output_tokens=u.output_tokens or 0,
+                      cache_read_tokens=getattr(u, "cache_read_input_tokens", 0) or 0,
+                      cache_write_tokens=getattr(u, "cache_creation_input_tokens", 0) or 0)
+        if msg.stop_reason == "refusal":
+            details = getattr(msg, "stop_details", None)
+            raise LLMRefusal(f"{self.role}: model refused (category {getattr(details, 'category', None)})")
+        if msg.stop_reason == "max_tokens":
+            raise LLMError(f"{self.role}: hit max_tokens ({self.max_tokens}) inside the tool loop")
+        self.messages.append({"role": "assistant", "content": msg.content})
+        calls = [ToolCall(id=b.id, name=b.name, args=dict(b.input or {})) for b in msg.content
+                 if getattr(b, "type", "") == "tool_use"]
+        text = "".join(b.text for b in msg.content if getattr(b, "type", "") == "text")
+        final = text if not calls and msg.stop_reason == "end_turn" else None
+        return ToolStep(calls=calls, final_text=final, usage=usage,
+                        cost_usd=cost_usd(usage, self.p.cfg.price_usd_per_mtok), stop_reason=msg.stop_reason or "",
+                        model=getattr(msg, "model", self.p.model))
+
+    def add_results(self, results, note: str | None = None) -> None:
+        content: list[dict] = []
+        for call, out, err in results:
+            block = {"type": "tool_result", "tool_use_id": call.id, "content": out}
+            if err:
+                block["is_error"] = True
+            content.append(block)
+        if note:
+            content.append({"type": "text", "text": note})
+        if not content:
+            return
+        self.messages.append({"role": "user", "content": content})

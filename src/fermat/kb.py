@@ -28,6 +28,8 @@ def admissible(r: CandidateRecord) -> bool:
         return False
     if r.confirm_trial and r.decision is not None:
         return True
+    if r.failure_class == "overlay_not_loaded":  # deterministic for a patch (spec 2 §14.2)
+        return True
     return r.failure_class == "server_failed" and r.failure_hint in DETERMINISTIC_HINTS
 
 
@@ -35,7 +37,10 @@ def make_record(r: CandidateRecord, *, session_id: str, cfg, versions: dict, mod
                 params_b: float | None, metric: str, baseline_metric: float | None) -> dict:
     created = datetime.now(timezone.utc)
     outcome = {"keep": "kept", "reject": "rejected", "inconclusive": "inconclusive"}.get(r.decision or "", "failed")
-    d = r.change.delta().model_dump()
+    d = r.change.delta().model_dump(exclude={"patches"})
+    if r.change.patches:  # spec 2 §10.4: hashes and provenance only; the diff stays in the session directory
+        d["patches"] = [{"repo": p.repo, "base_version": p.base_version, "sha256": p.sha256, "origin": p.origin,
+                         "upstream": p.upstream} for p in r.change.patches]
     cand_metric = r.measurement.mean if r.measurement else None
     return {
         "id": f"kb-{created:%Y-%m-%d}-{session_id}-{r.change.id}",
@@ -51,7 +56,7 @@ def make_record(r: CandidateRecord, *, session_id: str, cfg, versions: dict, mod
         "accuracy_delta_points": r.accuracy_delta_points,
         "outcome": outcome, "failure_class": r.failure_class if r.failure_class not in (None, "ok") else None,
         "lesson": r.lesson or "", "evidence": "confirm" if r.confirm_trial else "deterministic_failure",
-        "protocol": PROTOCOL,
+        "protocol": PROTOCOL, "kind": r.change.kind,
     }
 
 

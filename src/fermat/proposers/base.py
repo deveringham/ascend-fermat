@@ -28,6 +28,8 @@ class ProposalContext:
     is_feasible: object = None  # callable(EffectiveConfig) -> (bool, reasons); set by the coordinator
     policy: str = "lossless"
     screen_band: float | None = None  # A/A 95th percentile |gain| of a screen (spec 2 §5.4), if measured
+    patch_requests_k: int = 0  # > 0: the planner may also request source patches (spec 2 §9.2)
+    patch_state: list[str] = field(default_factory=list)  # patch candidates so far: queue state, user notes
 
 
 @dataclass
@@ -40,6 +42,7 @@ class Proposal:
     predicted_gain_pct: float | None = None
     risk: str = "medium"
     proposer: str | None = None  # overrides the proposer's name (e.g. "kb:recipe" warm-start candidates)
+    note: str = ""  # extra text for the critic (a patch candidate's request and the specialist's rationale)
 
 
 class Proposer(Protocol):

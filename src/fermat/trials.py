@@ -42,7 +42,8 @@ def server_config(eff: EffectiveConfig, cfg: Config) -> ServerConfig:
         args += ["--compilation-config", json.dumps(eff.compilation_config, sort_keys=True, separators=(",", ":"))]
     if eff.additional_config:
         args += ["--additional-config", json.dumps(eff.additional_config, sort_keys=True, separators=(",", ":"))]
-    return ServerConfig(args=args, env=dict(sorted(eff.env.items())), devices=devices_of(eff, cfg))
+    return ServerConfig(args=args, env=dict(sorted(eff.env.items())), devices=devices_of(eff, cfg),
+                        patches=list(eff.patches))
 
 
 def bench_command(cfg: Config) -> list[str]:

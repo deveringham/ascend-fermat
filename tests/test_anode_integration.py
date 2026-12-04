@@ -183,3 +183,48 @@ def test_remote_resume_after_kill(tmp_path, fake_node):
     for tid in done_before:
         assert first.get(tid, 0) == 1, f"{tid} was submitted again after resume"
     _ = resubmitted
+
+
+SPEED_DIFF = "--- a/ops/speed.py\n+++ b/ops/speed.py\n@@ -1 +1 @@\n-FAKE_SPEEDUP = 1.0\n+FAKE_SPEEDUP = 1.25\n"
+
+
+def test_remote_patch_candidate_end_to_end(tmp_path, fake_node):
+    """spec 2 §17.3: one patch candidate through AUTHOR, the gate, the overlay on the node and CONFIRM.
+    Approval is switched off here (the queue has its own tests); the node's venv must stay untouched."""
+    node_home, env = fake_node
+    site = node_home / "fake-site" / "vllm_ascend"
+    (site / "ops").mkdir(parents=True)
+    (site / "__init__.py").write_text("from .ops.speed import FAKE_SPEEDUP\n")
+    (site / "ops" / "__init__.py").write_text("")
+    (site / "ops" / "speed.py").write_text("FAKE_SPEEDUP = 1.0\n")
+    proj = make_project(tmp_path / "proj", "remote")
+    with (proj / ".anode" / "env.sh").open("a") as f:
+        f.write('export PYTHONPATH="$HOME/fake-site${PYTHONPATH:+:$PYTHONPATH}"\n')
+    mirror = proj / "runs" / "source" / "0.23.0-0.23.0"
+    (mirror / "vllm_ascend" / "ops").mkdir(parents=True)
+    (mirror / "vllm").mkdir()
+    for rel in ("__init__.py", "ops/__init__.py", "ops/speed.py"):
+        shutil.copy(site / rel, mirror / "vllm_ascend" / rel)
+    (mirror / "mirror.json").write_text(json.dumps({"versions": {"vllm": "0.23.0", "vllm_ascend": "0.23.0"}}))
+    req = {"title": "faster speed constant", "hypothesis": "h",
+           "target": {"repo": "vllm_ascend", "paths_hint": ["vllm_ascend/ops/"], "symbols_hint": []},
+           "risk": "low", "predicted_gain_pct": 20}
+    script = {"planner": [{"analysis": "a", "stop_suggestion": None, "candidates": [], "patch_requests": [req]}],
+              "specialist": [[{"tool_calls": [{"name": "read_file", "args": {"path": "vllm_ascend/ops/speed.py"}}]},
+                              {"final": {"status": "diff", "diff": SPEED_DIFF, "rationale": "r", "touches": [],
+                                         "expected_effect": "e", "risks": "none"}}]]}
+    (proj / "script.json").write_text(json.dumps(script))
+    toml = (proj / "fermat.toml").read_text().replace('kind = "random"', 'kind = "llm"\nkb_warm_start = false')
+    toml = toml.replace('provider = "fake"', f'provider = "fake"\nfake_script = "{proj / "script.json"}"')
+    toml += "[patch]\nenabled = true\nrequire_approval = false\n"
+    (proj / "fermat.toml").write_text(toml)
+    p = run_fermat(proj, env, "start", "--yes")
+    assert p.returncode == 0, p.stdout[-3000:] + p.stderr[-3000:]
+    s = next(x for x in (proj / "runs").iterdir() if x.name.startswith("itest-"))
+    cand = json.loads((s / "candidates" / "c0001.json").read_text())
+    assert cand["change"]["kind"] == "patch" and cand["confirm_trial"], (cand["stage"], cand.get("gate_reasons"))
+    res = json.loads((s / "trials" / cand["confirm_trial"] / "result.json").read_text())
+    arm = next(a for a in res["arms"] if a["arm"] == "c0001")
+    assert arm["overlay"]["evidence"]["problems"] == [] and arm["overlay"]["evidence"]["markers"]["vllm_ascend"]
+    assert cand["gain"] > 0.15, cand["gain"]
+    assert (site / "ops" / "speed.py").read_text() == "FAKE_SPEEDUP = 1.0\n"  # the venv was never modified
