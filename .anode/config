@@ -32,9 +32,10 @@ pull_exclude = raw/
 # The venv whose vendor custom-operator packages (vLLM Ascend's _cann_ops_custom)
 # are put on ASCEND_CUSTOM_OPP_PATH: relative to remote_dir, or ~/... or absolute.
 # anode does not activate it. Empty value = skip.
-# Must equal node.trial_venv in fermat.toml (`fermat doctor` checks). Until
-# `fermat setup-venv` has built ~/fermat-trial-venv, the reference venv is used read-only.
-venv = ~/moe-reliability-ascend/.venv
+# Must equal node.trial_venv in fermat.toml (`fermat doctor` checks). ~/fermat-trial-venv is fermat's clean
+# copy of the reference venv's pins (`fermat setup-venv`, rebuilt 2026-12-03); the reference venv
+# (~/moe-reliability-ascend/.venv) has locally edited vllm_ascend files and cannot be mirrored for patches.
+venv = ~/fermat-trial-venv
 
 # Job bookkeeping on the node (logs, exit codes): relative to $HOME or absolute.
 # state_dir = .cache/anode/ascend-fermat

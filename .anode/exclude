@@ -12,6 +12,8 @@
 /results/
 # fermat session data is written on the node and pulled back, never pushed.
 /runs/
+# Profiler traces (spec 2 §6.1) are written on the node and stay there (pull_exclude raw/).
+/raw/
 # NOTE: .fermat-outbox/ must NOT be excluded: --snapshot carries trial specs to the node.
 
 # Things built or downloaded on the node. A leading / anchors a pattern to the

@@ -11,7 +11,7 @@ name = "olmoe-shared"
 mode = "remote"
 npus = "0-3"
 max_parallel = 2
-trial_venv = "~/moe-reliability-ascend/.venv"   # read-only fallback (§9.5) until setup-venv
+trial_venv = "~/fermat-trial-venv"   # clean copy of the reference pins (fermat setup-venv, 2026-12-03)
 startup_timeout_min = 20
 poll_seconds = 20
 

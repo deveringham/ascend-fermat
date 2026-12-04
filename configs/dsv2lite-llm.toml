@@ -8,7 +8,7 @@ name = "dsv2lite-llm"
 mode = "remote"
 npus = "0-1"
 max_parallel = 2
-trial_venv = "~/moe-reliability-ascend/.venv"   # read-only fallback (§9.5) until setup-venv
+trial_venv = "~/fermat-trial-venv"   # clean copy of the reference pins (fermat setup-venv, 2026-12-03)
 startup_timeout_min = 20
 poll_seconds = 20
 
@@ -34,6 +34,10 @@ max_model_len = 2048
 
 [measure]
 min_gain = 0.03   # these sessions ran before the default became 0.02 (noise study 2026-11-19)
+# Protocol-2 noise study 2026-11-25 (runs/dsv2lite-llm-noise.json): between-instance CV 0.71%, df 6.
+instance_cv_prior = 0.0071
+instance_cv_prior_df = 6
+screen_advance_threshold = 0.023  # A/A p95 |gain| 2.25%, 3 batches protocol 2 (runs/dsv2lite-p2-aa.json, 2026-12-03)
 
 [budget]
 npu_hours = 5.0

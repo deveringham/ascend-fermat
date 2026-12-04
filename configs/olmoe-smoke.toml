@@ -6,7 +6,7 @@ name = "olmoe-smoke"
 mode = "remote"
 npus = "0-3"
 max_parallel = 4
-trial_venv = "~/moe-reliability-ascend/.venv"   # read-only fallback (§9.5) until setup-venv
+trial_venv = "~/fermat-trial-venv"   # clean copy of the reference pins (fermat setup-venv, 2026-12-03)
 startup_timeout_min = 20
 
 [model]
@@ -37,3 +37,7 @@ kind = "llm"
 [llm]
 provider = "anthropic"
 model = "claude-opus-5-5"
+
+[measure]
+instance_cv_prior = 0.0029  # OLMoE noise study, protocol 2, 2 jobs x 4 instances (runs/olmoe-smoke-noise.json, 2026-12-03)
+instance_cv_prior_df = 6
