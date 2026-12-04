@@ -568,7 +568,7 @@ def cmd_noise(a) -> int:
     out.write_text(json.dumps(doc, indent=1))
     print(json.dumps({k: v for k, v in doc.items() if k not in ("npus_start",)}, indent=1))
     print(f"wrote {out}; set measure.min_gain >= {doc['recommended_min_gain']:.3f} and "
-          f"measure.instance_cv_prior = {inst_cv:.4f} (instance_cv_prior_df <= {pool_df})")
+          f"measure.instance_cv_prior = {math.ceil(inst_cv * 1e4) / 1e4:.4f} (instance_cv_prior_df <= {pool_df})")
     return 0
 
 
@@ -654,7 +654,8 @@ def _noise_warning(cfg: Config) -> None:
             print(f"warning: measure.min_gain {cfg.measure.min_gain} is below the noise study's "
                   f"recommendation {rec:.3f} ({p.name})")
         icv = doc.get("instance_cv", 0)
-        if cfg.measure.instance_cv_prior < icv:
+        # Recommendations printed before 2026-12-04 were rounded to 4 places, not up: allow half a unit.
+        if cfg.measure.instance_cv_prior < icv - 0.5e-4:
             print(f"warning: measure.instance_cv_prior {cfg.measure.instance_cv_prior} is below the noise "
                   f"study's between-instance CV {icv:.4f} ({p.name}); confirm CIs will start too narrow")
     else:
