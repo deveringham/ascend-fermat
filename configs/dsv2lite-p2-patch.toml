@@ -1,0 +1,73 @@
+# DeepSeek-V2-Lite-Chat, protocol 2, stage B: the second half of the N2 on-node acceptance (spec 2 §17.5
+# test 3), after dsv2lite-p2b-20261207T104357 passed N1 but lost its one patch candidate (c0010) to a
+# miscounted hunk header (fixed in 72c2985). Same measurement settings as dsv2lite-p2.toml; the sweep is off
+# (dsv2lite-p2b measured it, descriptive only) and the KB carries that session's config lessons, so the
+# planner should turn to source patches early. Every specialist diff is gated and waits for the user's
+# approval of its exact sha256 (`fermat approvals` / `fermat approve`) before it runs.
+# 1 NPU per trial, 2 trials at once, on the default budget 0-3.
+[session]
+name = "dsv2lite-p2c"
+
+[node]
+mode = "remote"
+npus = "0-3"   # the default budget; all 8 were free at launch (anode npus, 2026-12-07)
+max_parallel = 2
+trial_venv = "~/fermat-trial-venv"   # clean copy of the reference pins (fermat setup-venv, 2026-12-03)
+startup_timeout_min = 20
+poll_seconds = 20
+
+[model]
+path = "/home/dylan/.cache/huggingface/hub/models--deepseek-ai--DeepSeek-V2-Lite-Chat/snapshots/85864749cd611b4353ce1decdb286193298f64c7"
+served_name = "model"
+# The snapshot's auto_map names configuration_deepseek.py / modeling_deepseek.py, which it does not ship:
+# with trust_remote_code the config fails to load. transformers 5.5.4 and vLLM resolve DeepseekV2 natively.
+trust_remote_code = false
+family = "deepseek_v2"
+moe = true
+mla = true
+
+[workload]
+isl = 1024
+osl = 256
+concurrency = 32
+num_prompts = 320
+screen_num_prompts = 128
+warmup_prompts = 64
+tp = 1
+max_model_len = 2048
+
+[measure]
+# Protocol-2 noise study 2026-11-25 (runs/dsv2lite-llm-noise.json, copied to dsv2lite-p2-noise.json):
+# within instance 0.96%, between instances 0.71% (df 6), between jobs 0.35%; recommended min_gain 0.02.
+min_gain = 0.02
+instance_cv_prior = 0.0071
+instance_cv_prior_df = 6
+screen_advance_threshold = 0.023  # A/A p95 |gain| 2.25%, 3 batches protocol 2 (runs/dsv2lite-p2-aa.json, 2026-12-03)
+
+[profile]
+enabled = true
+
+[sweep]
+enabled = false   # measured in dsv2lite-p2b-20261207T104357
+
+[patch]
+enabled = true
+requests_per_cycle = 1
+require_approval = true
+approval_wait_hours = 12
+
+[budget]
+npu_hours = 5.0
+wall_hours = 10.0
+llm_usd = 25.0
+max_cycles = 6
+plateau_cycles = 3
+candidates_per_cycle = 3
+
+[proposer]
+kind = "llm"
+seed = 0
+
+[llm]
+provider = "anthropic"
+model = "claude-opus-5-5"
