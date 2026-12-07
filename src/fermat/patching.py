@@ -7,9 +7,10 @@ Rules:
 - `--- a/<path>` / `+++ b/<path>` (the a/ and b/ prefixes are optional), paths relative to the package root;
   absolute paths, `..`, backslashes and NUL are refused.
 - Hunks match their context exactly at their stated line numbers: no fuzz, no offset search. A hunk header's
-  line counts are redundant with its body: a body longer than the header says is accepted (the counts are
-  taken from the body) as long as the hunk ends at a `@@`, a `---` header or end of input; a shorter one is
-  refused, because it may be a truncated hunk whose removals would apply without their additions.
+  line counts are redundant with its body, so a miscounted header is accepted and the counts are taken from
+  the body, as long as the hunk ends where a hunk may end: at a `@@` or `---` header, or at end of input for
+  a body that is at least as long as its header says. A body shorter than its header at end of input is
+  refused as a truncated hunk, whose removals would apply without their additions.
 - File creation (`--- /dev/null`) is allowed; deletion, renames, mode changes and binary patches are refused.
 - Line endings: a file's existing terminator (LF or CRLF) is kept, and added lines get it too. Context and
   removed lines compare without their terminator. `\\ No newline at end of file` is honoured on both sides.
@@ -157,12 +158,16 @@ def _parse_hunk(lines: list, i: int, fd: FileDiff) -> int:
             i += 1
             continue
         tag, text = (ln[:1], ln[1:]) if ln else (" ", "")  # some tools drop the space of an empty context line
-        if old_seen >= ol and new_seen >= nl:
-            # The header's counts are satisfied, so only a line that cannot be a file header is still body.
-            if tag not in (" ", "-", "+") or ln.startswith(("--- ", "+++ ")):
-                break  # the body ends here; the caller decides what this line is
-        elif tag not in (" ", "-", "+"):
-            raise PatchError(f"{fd.path}: unexpected line in hunk: {ln[:80]!r}")
+        if tag not in (" ", "-", "+"):
+            break  # cannot be a body line (a hunk header starts with '@'); the caller decides what it is
+        if ln.startswith(("--- ", "+++ ")):
+            # Ambiguous: a removal of '-- x' or an addition of '++ x' looks the same. Read it as the next
+            # file's header when the header's counts are already satisfied, or when it is a '--- ' / '+++ '
+            # pair, which no pair of source lines plausibly is.
+            if old_seen >= ol and new_seen >= nl:
+                break
+            if ln.startswith("--- ") and i + 1 < len(lines) and lines[i + 1].startswith("+++ "):
+                break
         if tag in (" ", "-"):
             old_seen += 1
         if tag in (" ", "+"):
@@ -170,14 +175,18 @@ def _parse_hunk(lines: list, i: int, fd: FileDiff) -> int:
         h.lines.append((tag, text))
         last_tag = tag
         i += 1
-    if old_seen < ol or new_seen < nl:
-        raise PatchError(f"{fd.path}: hunk {os_},{ol} +{ns},{nl} is truncated")
-    if old_seen > ol or new_seen > nl:
-        # The header's counts are redundant with the body, and LLM-written diffs often get them wrong
-        # (GNU patch and `git apply` recover too). Trust the body, but only when the hunk ends where a
-        # hunk may end, so a diff followed by prose that looks like diff lines is still refused. The
-        # positions and the context still have to match exactly: nothing here adds fuzz.
-        if i < len(lines) and not lines[i].startswith(("@@", "--- ")):
+    if (old_seen, new_seen) != (ol, nl):
+        # The header's counts are redundant with the body, and LLM-written diffs often get them wrong (GNU
+        # patch and `git apply` recover too). Trust the body, but only when the hunk ends where a hunk may
+        # end, so a diff followed by prose that looks like diff lines is still refused. A body short of its
+        # header needs more well-formed diff after it: output is cut off at its end, so a short last hunk is
+        # a truncated hunk, whose removals would apply without their additions. The positions and the
+        # context still have to match exactly: nothing here adds fuzz.
+        more_diff = i < len(lines) and lines[i].startswith(("@@", "--- ") + _GIT_IGNORED)
+        if old_seen < ol or new_seen < nl:
+            if not more_diff:
+                raise PatchError(f"{fd.path}: hunk {os_},{ol} +{ns},{nl} is truncated")
+        elif i < len(lines) and not more_diff:
             raise PatchError(f"{fd.path}: hunk {os_},{ol} +{ns},{nl} has more lines than its header says")
         h.old_len, h.new_len = old_seen, new_seen
     fd.hunks.append(h)

@@ -718,7 +718,9 @@ class Coordinator:
                                   declined_notes=declined)
             from fermat_node.profile import render as render_profile
 
-            tools = S.mirror_tools(mirror, render_profile(st.profile_summary, n=40) if st.profile_summary else None)
+            tools = S.mirror_tools(mirror, render_profile(st.profile_summary, n=40) if st.profile_summary else None,
+                                   chain=list(inc.patches), policy=self.patch_policy(), versions=self.versions(),
+                                   repo_hint=req.target.repo)
             n = st.next_llm_call
             try:
                 out, _rec = self.llm.tool_loop("specialist", prompt("specialist"), user, tools, S.SpecialistOutput,

@@ -61,7 +61,8 @@ def _split(path: str) -> tuple[str, str]:
     return repo, rel
 
 
-def mirror_tools(mirror: Mirror, profile_text: str | None) -> list[ToolDef]:
+def mirror_tools(mirror: Mirror, profile_text: str | None, *, chain: list[Patch] | None = None,
+                 policy=None, versions: dict | None = None, repo_hint: str = "vllm_ascend") -> list[ToolDef]:
     files = {r: mirror.files(r) for r in REPOS}
 
     def list_files(a: dict) -> str:
@@ -115,6 +116,23 @@ def mirror_tools(mirror: Mirror, profile_text: str | None) -> list[ToolDef]:
     def read_profile(a: dict) -> str:
         return profile_text or "No profile was taken in this session."
 
+    def check_diff(a: dict) -> str:
+        """The coordinator's own gate (spec 2 §9.4) on a draft diff, so a diff that would be thrown away for a
+        miscounted header or stale context is fixed here instead of costing the cycle."""
+        from ..space.patches import gate_patch
+
+        patch, why = patch_from_diff(a.get("diff") or "", repo_hint, versions or {})
+        if patch is None:
+            return f"REFUSED: {why}"
+        g = gate_patch(patch, list(chain or []), mirror, policy)
+        if g.reasons:
+            return "REFUSED:\n" + "\n".join(f"- {r}" for r in g.reasons)
+        st = g.stats
+        return (f"OK: applies to {patch.repo} {patch.base_version}"
+                + (" plus the incumbent's patches" if chain else "")
+                + f" and passes the policy gate. Files {st['files']}, +{st['added']}/-{st['removed']} lines. "
+                  "Return this exact diff as your final answer.")
+
     return [
         ToolDef("list_files", "List source files of the installed vllm / vllm_ascend packages (verified mirror). "
                 "`dir` is like 'vllm_ascend/ops' or '' for both packages; `glob` matches file names, e.g. '*.py'.",
@@ -128,6 +146,10 @@ def mirror_tools(mirror: Mirror, profile_text: str | None) -> list[ToolDef]:
                 closed_schema({"regex": {"type": "string"}, "path_glob": {"type": "string"}}), search),
         ToolDef("read_profile", "The profile summary of the current incumbent (top device ops and shapes).",
                 closed_schema({}), read_profile),
+        ToolDef("check_diff", "Run the coordinator's gate on a draft diff: it parses, applies to the mirror plus "
+                "the incumbent's patches, compiles the result and checks the patch policy. Answers OK or the "
+                "exact reasons. Call it on your diff before you give your final answer, and after every fix.",
+                closed_schema({"diff": {"type": "string"}}), check_diff),
     ]
 
 
@@ -150,13 +172,20 @@ def user_message(*, request: PatchRequest, chain: list[Patch], versions: dict, p
 
 
 def to_patch(out: SpecialistOutput, repo_hint: str, base_versions: dict) -> tuple[Patch | None, str]:
+    """The specialist's answer as a Patch. Returns (patch, '') or (None, reason)."""
+    if out.status != "diff" or not out.diff.strip():
+        return None, "specialist declined: " + (out.rationale or "no reason")
+    return patch_from_diff(out.diff, repo_hint, base_versions)
+
+
+def patch_from_diff(text: str, repo_hint: str, base_versions: dict) -> tuple[Patch | None, str]:
     """A specialist diff names paths as '<repo>/<rel>' or '<rel>' relative to the target package. Returns
     (patch, '') or (None, reason). One patch per repo; diffs spanning both packages are refused for now."""
     from .. import patching as P
 
-    if out.status != "diff" or not out.diff.strip():
-        return None, "specialist declined: " + (out.rationale or "no reason")
-    diff = out.diff if out.diff.endswith("\n") else out.diff + "\n"
+    if not text.strip():
+        return None, "the diff is empty"
+    diff = text if text.endswith("\n") else text + "\n"
     try:
         fds = P.parse(diff)
     except P.PatchError as e:

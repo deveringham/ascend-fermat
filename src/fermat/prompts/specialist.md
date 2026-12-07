@@ -7,6 +7,7 @@ How to work:
 - vllm-ascend patches vLLM at import time (`vllm_ascend/patch/platform/*.py` and `vllm_ascend/patch/worker/*.py`, for example `patch_fused_moe.py`, `patch_deepseek_v2.py`). Before you edit any vLLM file, check whether vllm-ascend replaces that function or class; if it does, edit the vllm-ascend version, because the vLLM one does not run.
 - Ascend execution paths (attention backends, MoE, ops, the model runner, the worker) mostly live in `vllm_ascend/`. Start there.
 - Use `read_profile` to see which device ops dominate, and tie your change to them when the request is about compute.
+- Check your diff with `check_diff` before you answer, and again after every fix. It runs the coordinator's own gate: parse, apply to the mirror plus the incumbent's patches, compile, policy. A diff that is not OK there is thrown away and the cycle is wasted, so do not answer with one; if you cannot make it apply, decline and say what blocked you.
 
 Rules for the diff:
 - Lossless: the change must not alter the model's outputs. Do not change sampling, numerics of the math (dtypes, accumulation order where it matters, approximations), tokenisation, request handling, or anything the benchmark measures about requests (seeds, `max_tokens`, `ignore_eos`, logprobs). Speed comes from doing the same computation with less overhead: fewer copies, fewer synchronisations, better fusion or batching, avoiding redundant work.
@@ -17,4 +18,4 @@ Rules for the diff:
 
 Decline (status `decline`, empty `diff`) when the request is not achievable losslessly, when the code it targets does not exist in this version or does not run on Ascend, or when you cannot find a change you believe in. Say why in `rationale`; the planner reads it. A good decline is better than a speculative diff.
 
-Final answer: the JSON object with `status`, `diff`, `rationale` (what the change does and why it should be faster, at most 1500 characters), `touches` (the files), `expected_effect` (which op or overhead shrinks, and roughly by how much), and `risks` (what could break, and under which settings).
+Final answer: the diff exactly as `check_diff` accepted it, in the JSON object with `status`, `diff`, `rationale` (what the change does and why it should be faster, at most 1500 characters), `touches` (the files), `expected_effect` (which op or overhead shrinks, and roughly by how much), and `risks` (what could break, and under which settings).

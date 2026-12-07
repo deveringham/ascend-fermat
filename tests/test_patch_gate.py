@@ -174,3 +174,37 @@ def test_policy_globs_exist_in_the_real_mirror():
             assert any(glob_re(g).match(f) for f in files), f"{repo}: {g} matches nothing"
         for d in rp.new_file_dirs:
             assert any(f.startswith(d) for f in files), f"{repo}: new_file_dirs {d} does not exist"
+
+
+def check_tool(mirror, chain=()):
+    """The specialist's `check_diff` tool (spec 2 §10.2): the gate, as the specialist sees it."""
+    from fermat.llm.specialist import mirror_tools
+
+    tools = mirror_tools(mirror, None, chain=list(chain), policy=POLICY,
+                         versions={"vllm": "0.23.0", "vllm_ascend": "0.23.0"})
+    return {t.name: t.handler for t in tools}["check_diff"]
+
+
+def test_check_diff_tool_reports_the_gate_to_the_specialist(mirror):
+    """A diff the gate would throw away costs the cycle (dsv2lite-p2e-20261207T210601 lost its only patch to a
+    miscounted hunk header), so the specialist can run the same gate before it answers."""
+    check = check_tool(mirror)
+    out = check({"diff": GOOD})
+    assert out.startswith("OK: applies to vllm_ascend 0.23.0 and passes") and "+1/-1" in out
+    assert check({"diff": ""}) == "REFUSED: the diff is empty"
+    assert "does not parse" in check({"diff": "not a diff\n"})
+    assert "denied by the patch policy" in check(
+        {"diff": mkdiff("sample/sampler.py", SAMPLER, SAMPLER.replace("argmax(-1)", "argmax(dim=-1)"))})
+    stale = mkdiff("ops/fused_moe.py", MOE.replace("x, w", "x, ww"), MOE)
+    assert "does not apply" in check({"diff": stale})
+    # Package-prefixed paths are accepted here exactly as in the final answer.
+    assert check({"diff": GOOD.replace("a/ops/", "a/vllm_ascend/ops/").replace("b/ops/", "b/vllm_ascend/ops/")}
+                 ).startswith("OK:")
+
+
+def test_check_diff_tool_knows_the_incumbent_chain(mirror):
+    after = MOE.replace("torch.matmul(x, w)", "torch.mm(x, w)")
+    second = mkdiff("ops/fused_moe.py", after, after.replace("y.topk(topk)", "y.topk(topk, sorted=False)"))
+    assert "does not apply" in check_tool(mirror)({"diff": second})
+    out = check_tool(mirror, chain=[patch(GOOD)])({"diff": second})
+    assert out.startswith("OK: applies to vllm_ascend 0.23.0 plus the incumbent's patches"), out

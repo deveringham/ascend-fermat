@@ -168,10 +168,27 @@ def test_miscounted_header_in_a_hunk_followed_by_another_hunk():
     assert P.apply(edit(body=body), {"m.py": SRC}.get)["m.py"] == "a = 1\nb = 20\nc = 3\nd = 40\nd2 = 41\ne = 5\n"
 
 
-def test_a_hunk_shorter_than_its_header_is_refused():
-    # Possibly a truncated hunk: applying it would delete lines without their replacements.
+def test_a_hunk_shorter_than_its_header_is_refused_at_the_end_of_the_diff():
+    # Possibly a truncated hunk: applying it would delete lines without their replacements. Output is cut off
+    # at its end, so only the last hunk of a diff can be the truncated one.
     with pytest.raises(P.PatchError, match="truncated"):
         P.apply(edit(body="@@ -2,3 +2,3 @@\n b = 2\n-c = 3\n"), {"m.py": SRC}.get)
+    with pytest.raises(P.PatchError, match="truncated"):
+        P.apply(edit(body="@@ -2,3 +2,3 @@\n b = 2\n-c = 3\n+c = 30\nand then I ran out of room\n"),
+                {"m.py": SRC}.get)
+
+
+def test_a_hunk_shorter_than_its_header_is_trusted_when_more_diff_follows():
+    """dsv2lite-p2e-20261207T210601 lost its only patch here: the specialist's first hunk overcounted the new
+    side by one and undercounted the old side by two, and the next hunk's `@@` was read as a line inside it."""
+    body = ("@@ -1,2 +1,4 @@\n a = 1\n-b = 2\n+b = 20\n"
+            "@@ -4,1 +4,2 @@\n-d = 4\n+d = 40\n+d2 = 41\n")
+    assert P.apply(edit(body=body), {"m.py": SRC}.get)["m.py"] == "a = 1\nb = 20\nc = 3\nd = 40\nd2 = 41\ne = 5\n"
+    fd = P.parse(edit(body=body))[0]
+    assert [(h.old_start, h.old_len, h.new_start, h.new_len) for h in fd.hunks] == [(1, 2, 1, 2), (4, 1, 4, 2)]
+    # Same, with the next file's header after the short hunk instead of another hunk.
+    d = edit(body="@@ -1,2 +1,4 @@\n a = 1\n-b = 2\n+b = 20\n") + "--- a/x.py\n+++ b/x.py\n@@ -1 +1 @@\n-a\n+b\n"
+    assert P.apply(d, {"m.py": SRC, "x.py": "a\n"}.get)["x.py"] == "b\n"
 
 
 def test_miscounted_header_in_the_first_file_of_a_two_file_diff():
