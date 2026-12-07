@@ -243,13 +243,20 @@ class ConfigError(Exception):
 
 
 def read_anode_npus(project_root: Path) -> list[int] | None:
+    """The project's effective anode NPU budget, with anode's precedence: the ANODE_NPUS variable (one command,
+    or the outer job's devices inside a job), then .anode/config.local (per user, not synced), then .anode/config."""
     p = project_root / ".anode" / "config"
     if not p.exists():
         return None
-    for line in p.read_text().splitlines():
-        m = re.match(r"\s*npus\s*=\s*([0-9,\- ]+)\s*(#.*)?$", line)
-        if m:
-            return parse_npus(m.group(1))
+    if os.environ.get("ANODE_NPUS", "").strip():
+        return parse_npus(os.environ["ANODE_NPUS"])
+    for f in (project_root / ".anode" / "config.local", p):
+        if not f.exists():
+            continue
+        for line in f.read_text().splitlines():
+            m = re.match(r"\s*npus\s*=\s*([0-9,\- ]+)\s*(#.*)?$", line)
+            if m:
+                return parse_npus(m.group(1))
     return [0, 1, 2, 3]  # anode default
 
 

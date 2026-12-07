@@ -338,3 +338,16 @@ def test_driver_preimage_mismatch_is_infra(tmp_path):
     spec = T.screen_spec(cfg, "s", "t0003", "c0003", materialize(ConfigDelta(patches=[_speed_patch()])))
     r = _run_driver(tmp_path, spec, {"PYTHONPATH": f"{ROOT / 'src'}:{site}", "ANODE_JOB_DIR": str(tmp_path / "job")})
     assert r["status"] == "infra_failed" and "differs from the coordinator's mirror" in r["infra_reason"]
+
+
+def test_anode_budget_follows_anodes_precedence(tmp_path, monkeypatch):
+    """node.npus must lie within the effective anode budget: ANODE_NPUS, then config.local, then config."""
+    from fermat.config import read_anode_npus
+    (tmp_path / ".anode").mkdir()
+    (tmp_path / ".anode" / "config").write_text("project = x\nnpus = 0-3   # budget\n")
+    monkeypatch.delenv("ANODE_NPUS", raising=False)
+    assert read_anode_npus(tmp_path) == [0, 1, 2, 3]
+    (tmp_path / ".anode" / "config.local").write_text("npus = 2,3\n")
+    assert read_anode_npus(tmp_path) == [2, 3]
+    monkeypatch.setenv("ANODE_NPUS", "4,5,6")
+    assert read_anode_npus(tmp_path) == [4, 5, 6]
