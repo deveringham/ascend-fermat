@@ -1,12 +1,13 @@
 # DeepSeek-V2-Lite-Chat, protocol 2, stage B: the second half of the N2 on-node acceptance (spec 2 §17.5
-# test 3), after dsv2lite-p2b-20261207T104357 passed N1 but lost its one patch candidate (c0010) to a
-# miscounted hunk header (fixed in 72c2985). Same measurement settings as dsv2lite-p2.toml; the sweep is off
-# (dsv2lite-p2b measured it, descriptive only) and the KB carries that session's config lessons, so the
-# planner should turn to source patches early. Every specialist diff is gated and waits for the user's
-# approval of its exact sha256 (`fermat approvals` / `fermat approve`) before it runs.
+# test 3) — a session whose approved patch is screened and confirmed. Runs so far: dsv2lite-p2b (lost its
+# patch to a miscounted hunk header, fixed in 72c2985), dsv2lite-p2c (the gate rejected the approved patch as
+# its own duplicate, fixed in a2499b2). Same measurement settings as dsv2lite-p2.toml; the sweep is off
+# (dsv2lite-p2b measured it, descriptive only) and the KB carries both sessions' config lessons, so the
+# planner turns to source patches early (p2c requested one in cycle 2). Every specialist diff is gated and
+# waits for the user's approval of its exact sha256 (`fermat approvals` / `fermat approve`) before it runs.
 # 1 NPU per trial, 2 trials at once, on the default budget 0-3.
 [session]
-name = "dsv2lite-p2c"
+name = "dsv2lite-p2d"
 
 [node]
 mode = "remote"
@@ -57,11 +58,11 @@ require_approval = true
 approval_wait_hours = 12
 
 [budget]
-npu_hours = 5.0
+npu_hours = 6.0
 wall_hours = 10.0
 llm_usd = 25.0
 max_cycles = 6
-plateau_cycles = 3
+plateau_cycles = 4   # a patch is screened in the cycle after the one that requested it
 candidates_per_cycle = 3
 
 [proposer]
