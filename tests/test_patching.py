@@ -68,7 +68,8 @@ def test_file_creation():
     ("--- a/../etc/passwd\n+++ b/../etc/passwd\n@@ -1 +1 @@\n-a\n+b\n", "bad path"),
     ("--- /abs.py\n+++ /abs.py\n@@ -1 +1 @@\n-a\n+b\n", "bad path"),
     ("--- a/m.py\n+++ b/m.py\n@@ -1,2 +1,2 @@\n-a = 1\n+a = 2\n", "truncated"),
-    ("--- a/m.py\n+++ b/m.py\n@@ -1 +1 @@\n-a = 1\n+a = 2\n+a = 3\n", "more lines"),
+    # A body longer than the header says is trusted, but only when the hunk ends where a hunk may end.
+    ("--- a/m.py\n+++ b/m.py\n@@ -1 +1 @@\n-a = 1\n+a = 2\n+a = 3\nnote: +1% expected\n", "more lines"),
     ("--- a/m.py\n+++ b/m.py\n", "no hunks"),
     ("just text\n", "no file headers"),
     ("", "empty"),
@@ -147,3 +148,34 @@ def test_stdlib_only():
     mods = {n.names[0].name.split(".")[0] for n in ast.walk(tree) if isinstance(n, ast.Import)}
     mods |= {n.module.split(".")[0] for n in ast.walk(tree) if isinstance(n, ast.ImportFrom) and n.module}
     assert mods <= {"__future__", "hashlib", "re", "dataclasses", "typing"}
+
+
+def test_miscounted_hunk_header_is_taken_from_the_body():
+    # The commonest flaw in an LLM-written diff: the header's line counts are off, the body is right.
+    # GNU patch and `git apply` recover from this; so do we, since the counts add nothing the body lacks.
+    d = edit(body="@@ -2,3 +2,2 @@\n b = 2\n-c = 3\n+c = 30\n+c2 = 31\n d = 4\n")
+    assert P.apply(d, {"m.py": SRC}.get)["m.py"] == "a = 1\nb = 2\nc = 30\nc2 = 31\nd = 4\ne = 5\n"
+    fd = P.parse(d)[0]
+    assert (fd.hunks[0].old_len, fd.hunks[0].new_len) == (3, 4)
+    # Positions and context are still exact: a miscounted header does not buy the diff any fuzz.
+    with pytest.raises(P.PatchError, match="does not match"):
+        P.apply(edit(body="@@ -2,3 +2,2 @@\n b = 22\n-c = 3\n+c = 30\n+c2 = 31\n d = 4\n"), {"m.py": SRC}.get)
+
+
+def test_miscounted_header_in_a_hunk_followed_by_another_hunk():
+    body = ("@@ -1,2 +1,1 @@\n a = 1\n-b = 2\n+b = 20\n"
+            "@@ -4,1 +4,2 @@\n-d = 4\n+d = 40\n+d2 = 41\n")
+    assert P.apply(edit(body=body), {"m.py": SRC}.get)["m.py"] == "a = 1\nb = 20\nc = 3\nd = 40\nd2 = 41\ne = 5\n"
+
+
+def test_a_hunk_shorter_than_its_header_is_refused():
+    # Possibly a truncated hunk: applying it would delete lines without their replacements.
+    with pytest.raises(P.PatchError, match="truncated"):
+        P.apply(edit(body="@@ -2,3 +2,3 @@\n b = 2\n-c = 3\n"), {"m.py": SRC}.get)
+
+
+def test_miscounted_header_in_the_first_file_of_a_two_file_diff():
+    d = (edit(body="@@ -1,2 +1,1 @@\n a = 1\n-b = 2\n+b = 20\n")
+         + "--- a/x.py\n+++ b/x.py\n@@ -1 +1 @@\n-a\n+b\n")
+    out = P.apply(d, {"m.py": SRC, "x.py": "a\n"}.get)
+    assert out == {"m.py": "a = 1\nb = 20\nc = 3\nd = 4\ne = 5\n", "x.py": "b\n"}
