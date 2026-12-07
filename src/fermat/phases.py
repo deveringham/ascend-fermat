@@ -897,8 +897,11 @@ class Coordinator:
         st, cs = self.state, self.state.cycle_state
         inc = effective_of(self.store, st.incumbent)
         seen: dict[str, str] = {EffectiveConfig().digest(): "stock", inc.digest(): st.incumbent or "stock"}
+        # A candidate being gated now must not count as its own earlier self: `approved` holds this cycle's,
+        # `carried` the approved patches of earlier cycles, whose `effective` was saved when they were queued.
+        regating = set(cs.approved) | set(cs.carried)
         for r in self.store.candidates():
-            if r.effective is not None and r.change.id not in cs.approved:
+            if r.effective is not None and r.change.id not in regating:
                 seen.setdefault(r.effective.digest(), r.change.id)
         rejections, gated, queued = [], [], []
         for cid in cs.carried:  # approved patches from earlier cycles go first (spec 2 §9.2)

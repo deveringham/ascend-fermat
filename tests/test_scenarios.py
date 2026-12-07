@@ -500,3 +500,23 @@ def test_cost_statement_mentions_approval_and_sandbox():
     cfg.patch.require_approval = False
     assert "WITHOUT your review" in session_cost_statement(cfg)
     assert "Source patches" not in session_cost_statement(make_cfg())
+
+
+def test_carried_patch_is_not_its_own_duplicate(workdir, harvest):
+    """An approved patch is re-gated in the next cycle. With the incumbent unchanged, its effective config is
+    the one saved when it was queued, so the gate's duplicate check must not see it as an earlier candidate:
+    dsv2lite-p2c-20261207T134200 lost c0011 that way, one approval and four cycles in."""
+    script = _patch_script()
+    # Both config candidates measure worse (enforce-eager 0.6x, TASK_QUEUE_ENABLE=0 0.97x), so the incumbent
+    # is still stock when the approved patch is re-gated in the cycle after the one that queued it.
+    script["planner"][0]["candidates"] = [script["planner"][1]["candidates"][0]]
+    script["planner"][1]["candidates"] = [{"title": "task queue off", "hypothesis": "h", "risk": "low",
+                                           "predicted_gain_pct": -3,
+                                           "changes": [{"key": "env.TASK_QUEUE_ENABLE", "value_json": "\"0\""}]}]
+    c, ex, decided = _patch_session(workdir, harvest, script)
+    st = c.run()
+    p = next(r for r in c.store.candidates() if r.change.kind == "patch")
+    assert decided == ["a0001"] and p.approval == "a0001"
+    assert st.incumbent == p.change.id, (p.stage, p.gate_reasons, p.decision_reason)
+    assert p.stage != "rejected_gate" and not p.gate_reasons
+    assert p.screen_trial and p.confirm_trial and p.decision == "keep"
